@@ -1,0 +1,6 @@
+{
+  "name": "夜袭阳明堡",
+  "description": "俯视角像素风抗战夜战潜行射击小游戏《夜袭阳明堡》，纯代码绘制 Canvas 2D 画面与合成音效。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
