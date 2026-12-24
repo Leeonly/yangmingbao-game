@@ -1167,12 +1167,16 @@ export class GameRenderer {
   }
 
   public render(ctx: CanvasRenderingContext2D, engine: GameEngine): void {
-    ctx.save();
+    const scaleX = ctx.canvas.width / Math.max(1, engine.viewWidth);
+    const scaleY = ctx.canvas.height / Math.max(1, engine.viewHeight);
+    ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
     ctx.imageSmoothingEnabled = false;
 
-    // Apply horizontal camera scroll (0 for Levels 1-5, tracks breakout corridor in Level 6) + tactical shake
+    ctx.save();
+
+    // Apply 2D camera scroll + tactical shake
     const sx = Math.round(-engine.cameraX + engine.shakeX);
-    const sy = Math.round(engine.shakeY);
+    const sy = Math.round(-engine.cameraY + engine.shakeY);
     ctx.translate(sx, sy);
 
     // 1. Static bright moonlit airfield / dusk road / river shoal / fire-to-river terrain
@@ -4967,12 +4971,28 @@ export class GameRenderer {
     let wy = gate.y;
     if (gate.edge === 'east') {
       wx = Math.min(engine.worldWidth - 46, Math.round(engine.cameraX + engine.viewWidth - 46));
+      wy = Math.max(
+        engine.cameraY + 46,
+        Math.min(engine.cameraY + engine.viewHeight - 46, wy)
+      );
     } else if (gate.edge === 'west') {
       wx = Math.max(46, Math.round(engine.cameraX + 46));
+      wy = Math.max(
+        engine.cameraY + 46,
+        Math.min(engine.cameraY + engine.viewHeight - 46, wy)
+      );
     } else if (gate.edge === 'north') {
-      wy = 42;
+      wy = Math.max(42, Math.round(engine.cameraY + 42));
+      wx = Math.max(
+        engine.cameraX + 46,
+        Math.min(engine.cameraX + engine.viewWidth - 46, wx)
+      );
     } else {
-      wy = engine.worldHeight - 44;
+      wy = Math.min(engine.worldHeight - 44, Math.round(engine.cameraY + engine.viewHeight - 44));
+      wx = Math.max(
+        engine.cameraX + 46,
+        Math.min(engine.cameraX + engine.viewWidth - 46, wx)
+      );
     }
 
     ctx.save();
@@ -5802,13 +5822,13 @@ export class GameRenderer {
     if (!a || a.hp <= 0) return;
 
     const screenAx = a.x - engine.cameraX;
-    const screenAy = a.y;
+    const screenAy = a.y - engine.cameraY;
     const dPlayer = dist(engine.player.x, engine.player.y, a.x, a.y);
     const offScreen = screenAx < 26 || screenAx > viewW - 26 || screenAy < 26 || screenAy > viewH - 26;
     if (!offScreen && dPlayer < 235) return;
 
     const px = engine.player.x - engine.cameraX;
-    const py = engine.player.y;
+    const py = engine.player.y - engine.cameraY;
     const ang = Math.atan2(screenAy - py, screenAx - px);
     const pad = 44;
     const ix = Math.max(pad, Math.min(viewW - pad, screenAx));

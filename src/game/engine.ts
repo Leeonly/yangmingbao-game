@@ -149,9 +149,13 @@ export interface InputState {
 }
 
 export class GameEngine {
-  public readonly viewWidth = VIEWPORT_WIDTH;
-  public readonly viewHeight = VIEWPORT_HEIGHT;
+  public viewWidth = VIEWPORT_WIDTH;
+  public viewHeight = VIEWPORT_HEIGHT;
   public cameraX = 0;
+  public cameraY = 0;
+  private lastViewportCssW = VIEWPORT_WIDTH;
+  private lastViewportCssH = VIEWPORT_HEIGHT;
+  private lastViewportIsTouch = false;
 
   public currentLevel: LevelConfig = getLevelById(DEFAULT_LEVEL_ID);
   public phase: GamePhase = 'TITLE';
@@ -358,6 +362,41 @@ export class GameEngine {
     this.input.eHeld = false;
   }
 
+  public setViewportSize(cssWidth: number, cssHeight: number, isTouchDevice: boolean): void {
+    if (cssWidth <= 0 || cssHeight <= 0) return;
+    this.lastViewportCssW = cssWidth;
+    this.lastViewportCssH = cssHeight;
+    this.lastViewportIsTouch = isTouchDevice;
+
+    const refWorldW = Math.min(VIEWPORT_WIDTH, this.worldWidth);
+    const refWorldH = this.worldHeight;
+    // Aspect-preserving cover scale: fills 100% of screen with zero black bars & zero stretching
+    const baseCoverScale = Math.max(cssWidth / refWorldW, cssHeight / refWorldH);
+    let desiredScale = baseCoverScale;
+    if (isTouchDevice) {
+      // On mobile screens, zoom in slightly so pixel sprites remain crisp & substantial while keeping >= 440 world height
+      const minMobileZoom = cssWidth / 1000;
+      const maxMobileZoom = cssHeight / 440;
+      desiredScale = Math.max(baseCoverScale, Math.min(minMobileZoom, maxMobileZoom));
+    }
+
+    this.viewWidth = Math.min(this.worldWidth, cssWidth / desiredScale);
+    this.viewHeight = Math.min(this.worldHeight, cssHeight / desiredScale);
+
+    const maxCamX = Math.max(0, this.worldWidth - this.viewWidth);
+    const maxCamY = Math.max(0, this.worldHeight - this.viewHeight);
+    if (this.player) {
+      const leadX = this.isEscortLevel() ? this.viewWidth * 0.42 : this.viewWidth * 0.5;
+      this.cameraX = clamp(this.player.x - leadX, 0, maxCamX);
+      this.cameraY = clamp(this.player.y - this.viewHeight * 0.5, 0, maxCamY);
+    } else {
+      this.cameraX = clamp(this.cameraX, 0, maxCamX);
+      this.cameraY = clamp(this.cameraY, 0, maxCamY);
+    }
+    this.input.mouseX = this.input.mouseScreenX + this.cameraX;
+    this.input.mouseY = this.input.mouseScreenY + this.cameraY;
+  }
+
   public get worldWidth(): number {
     return this.currentLevel.mapSize.width;
   }
@@ -495,10 +534,11 @@ export class GameEngine {
     this.lootItems = instantiateInitialLoot(lvl);
     this.objectives = instantiateObjectives(lvl);
     this.player = this.createInitialPlayer();
-    const maxCamX = Math.max(0, this.worldWidth - this.viewWidth);
-    this.cameraX = clamp(this.player.x - 500, 0, maxCamX);
-    this.input.mouseX = this.input.mouseScreenX + this.cameraX;
-    this.input.mouseY = this.input.mouseScreenY;
+    this.setViewportSize(
+      this.lastViewportCssW,
+      this.lastViewportCssH,
+      this.lastViewportIsTouch
+    );
     this.bullets = [];
     this.grenades = [];
     this.particles = [];
@@ -1180,7 +1220,8 @@ export class GameEngine {
       rollCooldownLeft: this.player.rollCooldown,
       interactPrompt: this.getInteractPrompt(),
       rapidFireLeft: this.player.rapidFireTimer,
-      playerNearTopLeft: this.player.x - this.cameraX < 330 && this.player.y < 235,
+      playerNearTopLeft:
+        this.player.x - this.cameraX < 310 && this.player.y - this.cameraY < 210,
       alarmFlash: this.alarmFlash,
       muted: soundEngine.muted,
       bgmMuted: soundEngine.bgmMuted,
@@ -1813,14 +1854,26 @@ export class GameEngine {
 
   private updateCamera(dt: number): void {
     const maxCamX = Math.max(0, this.worldWidth - this.viewWidth);
+    const maxCamY = Math.max(0, this.worldHeight - this.viewHeight);
+    const smooth = Math.min(1, dt * 8.0);
+
     if (maxCamX <= 0) {
       this.cameraX = 0;
     } else {
-      const targetCamX = clamp(this.player.x - 500, 0, maxCamX);
-      this.cameraX += (targetCamX - this.cameraX) * Math.min(1, dt * 7.5);
+      const leadX = this.isEscortLevel() ? this.viewWidth * 0.42 : this.viewWidth * 0.5;
+      const targetCamX = clamp(this.player.x - leadX, 0, maxCamX);
+      this.cameraX += (targetCamX - this.cameraX) * smooth;
     }
+
+    if (maxCamY <= 0) {
+      this.cameraY = 0;
+    } else {
+      const targetCamY = clamp(this.player.y - this.viewHeight * 0.5, 0, maxCamY);
+      this.cameraY += (targetCamY - this.cameraY) * smooth;
+    }
+
     this.input.mouseX = this.input.mouseScreenX + this.cameraX;
-    this.input.mouseY = this.input.mouseScreenY;
+    this.input.mouseY = this.input.mouseScreenY + this.cameraY;
   }
 
   private updateEscortAndMortars(
@@ -2802,7 +2855,7 @@ export class GameEngine {
         this.input.mouseY = clamp(p.y + Math.sin(p.angle) * aimLead, 10, this.worldHeight - 10);
       }
       this.input.mouseScreenX = this.input.mouseX - this.cameraX;
-      this.input.mouseScreenY = this.input.mouseY;
+      this.input.mouseScreenY = this.input.mouseY - this.cameraY;
     } else {
       // Desktop cursor or active mobile right-screen manual drag
       p.angle = Math.atan2(this.input.mouseY - p.y, this.input.mouseX - p.x);

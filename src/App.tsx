@@ -252,6 +252,7 @@ function computeBattleReport(hud: HudSnapshot): BattleReport {
 }
 
 export default function App() {
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const rendererRef = useRef<GameRenderer | null>(null);
@@ -269,6 +270,8 @@ export default function App() {
     // Require coarse pointer OR narrow mobile viewport so touch-laptops using mouse stay clean until touched
     return coarse || (hasTouch && Math.min(window.innerWidth, window.innerHeight) <= 920);
   });
+  const isTouchDeviceRef = useRef(isTouchDevice);
+  isTouchDeviceRef.current = isTouchDevice;
   const [isPortrait, setIsPortrait] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return window.innerHeight > window.innerWidth;
@@ -620,6 +623,27 @@ export default function App() {
     };
   }, []);
 
+  const syncCanvasViewport = useCallback(() => {
+    const container = stageRef.current;
+    const canvas = canvasRef.current;
+    const engine = engineRef.current;
+    if (!container || !canvas || !engine) return;
+    const cw = Math.max(1, container.clientWidth);
+    const ch = Math.max(1, container.clientHeight);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetW = Math.max(1, Math.round(cw * dpr));
+    const targetH = Math.max(1, Math.round(ch * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    engine.setViewportSize(cw, ch, isTouchDeviceRef.current);
+  }, []);
+
+  useEffect(() => {
+    syncCanvasViewport();
+  }, [isTouchDevice, hud.levelId, syncCanvasViewport]);
+
   useEffect(() => {
     const engine = new GameEngine((snapshot) => {
       setHud(snapshot);
@@ -627,6 +651,20 @@ export default function App() {
     const renderer = new GameRenderer();
     engineRef.current = engine;
     rendererRef.current = renderer;
+
+    // Immediately match dynamic DPR resolution and aspect-preserving camera to container
+    syncCanvasViewport();
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && stageRef.current) {
+      resizeObserver = new ResizeObserver(() => {
+        syncCanvasViewport();
+      });
+      resizeObserver.observe(stageRef.current);
+    }
+    const onResizeSync = () => syncCanvasViewport();
+    window.addEventListener('resize', onResizeSync);
+    window.addEventListener('orientationchange', onResizeSync);
 
     let rafId = 0;
     let lastTs = performance.now();
@@ -754,11 +792,14 @@ export default function App() {
 
     return () => {
       cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', onResizeSync);
+      window.removeEventListener('orientationchange', onResizeSync);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, []);
+  }, [syncCanvasViewport]);
 
   const updateMousePos = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
@@ -772,15 +813,16 @@ export default function App() {
     engine.input.mouseScreenX = sx;
     engine.input.mouseScreenY = sy;
     engine.input.mouseX = sx + engine.cameraX;
-    engine.input.mouseY = sy;
+    engine.input.mouseY = sy + engine.cameraY;
   };
 
   const remainingAircraft = hud.totalAircraft - hud.destroyedAircraft;
   const isAlert = hud.alertStatus === 'ALERT';
 
   return (
-    <div className="w-screen h-[100dvh] bg-[#0b1018] text-slate-100 flex flex-col select-none overflow-hidden">
-      {/* Top Bar: Left HUD (HP + Alert Status), Center Title & Controls Summary, Right Functional Actions */}
+    <div className="fixed inset-0 w-[100dvw] h-[100dvh] bg-black text-slate-100 flex flex-col select-none overflow-hidden">
+      {/* Desktop Top Header Bar (Hidden on mobile touch devices so canvas fills 100% of phone screen) */}
+      {!isTouchDevice && (
       <header className="safe-area-header min-h-12 shrink-0 px-3 sm:px-4 lg:px-6 border-b border-slate-800/80 bg-[#0e1520] flex items-center justify-between gap-2 sm:gap-6 z-40">
         {/* Top-Left HUD: Health (3 blocks) + Current Status */}
         <div className="flex items-center gap-5 shrink-0">
@@ -988,15 +1030,128 @@ export default function App() {
           ) : null}
         </div>
       </header>
+      )}
 
-      {/* Main Airfield Canvas Stage */}
-      <main
-        className={`safe-area-stage flex-1 min-h-0 w-full flex items-center justify-center relative ${
-          isTouchDevice ? 'p-1 sm:p-2' : 'p-2 sm:p-4'
-        }`}
-      >
-        <div className="relative w-full h-full max-w-[1320px] flex items-center justify-center">
-          <div className="relative aspect-[3/2] max-w-full max-h-full w-auto h-full border border-slate-700/80 bg-[#101822] shadow-2xl overflow-hidden">
+      {/* Compact Floating Top-Edge Mobile HUD (keeps center battlefield 100% clear on landscape phones) */}
+      {isTouchDevice && (
+        <div className="safe-area-mobile-top fixed top-0 left-0 right-0 z-40 pointer-events-none flex items-start justify-between gap-1.5">
+          {/* Top-Left Compact Status Pill: HP + Tactical Status + Ammo/Timer */}
+          <div className="pointer-events-none flex items-center gap-1.5 bg-[#0b111b]/72 border border-slate-700/75 rounded-sm px-2 py-1 backdrop-blur-[2px] text-[10px] leading-none whitespace-nowrap">
+            <div className="flex items-center gap-0.5" aria-label={`血量 ${hud.hp} / ${hud.maxHp}`}>
+              {Array.from({ length: hud.maxHp }).map((_, idx) => {
+                const filled = idx < hud.hp;
+                return (
+                  <span
+                    key={idx}
+                    className={`w-3 h-2 border ${
+                      filled
+                        ? hud.hp === 1
+                          ? 'bg-red-500 border-red-300'
+                          : 'bg-sky-400 border-sky-200'
+                        : 'bg-slate-800/90 border-slate-600'
+                    }`}
+                  />
+                );
+              })}
+            </div>
+            <span className="font-mono tabular-nums font-bold text-slate-100">
+              {hud.hp}/{hud.maxHp}
+            </span>
+            <span className="text-slate-600">|</span>
+            <span
+              className={`font-semibold ${
+                hud.isEndlessLevel && hud.phase === 'PLAYING'
+                  ? 'text-red-400'
+                  : isAlert
+                    ? 'text-red-400'
+                    : hud.inWater && hud.phase === 'PLAYING'
+                      ? 'text-sky-300'
+                      : hud.inSorghum && hud.phase === 'PLAYING'
+                        ? 'text-lime-300'
+                        : 'text-emerald-400'
+              }`}
+            >
+              {hud.isEndlessLevel && hud.phase === 'PLAYING'
+                ? `第${hud.endlessWave}波`
+                : hud.isDefenseLevel && hud.phase === 'PLAYING'
+                  ? `${Math.ceil(hud.defenseCountdown)}s`
+                  : hud.isEscortLevel && hud.phase === 'PLAYING'
+                    ? hud.riverHoldActive
+                      ? `死守${Math.ceil(hud.riverHoldCountdown)}s`
+                      : `${hud.breakoutProgressPct}%`
+                    : isAlert
+                      ? '警报'
+                      : hud.inWater
+                        ? '涉水'
+                        : hud.inSorghum
+                          ? '隐蔽'
+                          : '潜行'}
+            </span>
+            {hud.phase === 'PLAYING' && hud.hasFirearm && (
+              <>
+                <span className="text-slate-600">|</span>
+                <span
+                  className={`font-mono tabular-nums font-bold ${
+                    hud.isReloading
+                      ? 'text-amber-300'
+                      : hud.magAmmo === 0
+                        ? 'text-red-400'
+                        : 'text-slate-100'
+                  }`}
+                >
+                  {hud.isReloading ? '换弹' : `${hud.magAmmo}/${hud.ammoReserve}`}
+                </span>
+              </>
+            )}
+            <span className="text-slate-600 hidden xs:inline">|</span>
+            <span className="font-mono tabular-nums text-slate-300 hidden xs:inline">
+              {formatTime(hud.elapsedTime)}
+            </span>
+          </div>
+
+          {/* Top-Right Compact Corner Buttons (44x44px hit targets hugging safe-area corner) */}
+          <div className="pointer-events-auto flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-sm bg-[#0b111b]/72 active:bg-slate-700/85 border border-slate-700/75 text-slate-200 cursor-pointer"
+              aria-label={hud.muted ? '开启音效' : '静音'}
+            >
+              {hud.muted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4 text-amber-300" />}
+            </button>
+
+            {(hud.phase === 'PLAYING' || hud.phase === 'PAUSED') && (
+              <button
+                type="button"
+                onClick={handleTogglePause}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-sm bg-[#0b111b]/72 active:bg-slate-700/85 border border-slate-700/75 text-slate-200 cursor-pointer"
+                aria-label={hud.phase === 'PAUSED' ? '继续' : '暂停'}
+              >
+                {hud.phase === 'PAUSED' ? (
+                  <Play className="w-4 h-4 text-emerald-300" />
+                ) : (
+                  <Pause className="w-4 h-4" />
+                )}
+              </button>
+            )}
+
+            {hud.phase !== 'TITLE' && (
+              <button
+                type="button"
+                onClick={handleRestart}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-sm bg-amber-950/70 active:bg-amber-800/80 border border-amber-700/70 text-amber-200 cursor-pointer"
+                aria-label="重开"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Main Full-Bleed Airfield Canvas Stage (zero black bars on mobile landscape & desktop) */}
+      <main className="flex-1 min-h-0 w-full h-full relative overflow-hidden p-0 m-0 bg-black">
+        <div ref={stageRef} className="relative w-full h-full overflow-hidden bg-black">
             <canvas
               ref={canvasRef}
               width={VIEWPORT_WIDTH}
@@ -1097,11 +1252,19 @@ export default function App() {
 
               return (
                 <div
-                  className={`pointer-events-none absolute left-[10px] top-[10px] rounded-sm px-2 py-1 transition-opacity duration-200 ${fadeOpacity} ${
+                  className={`pointer-events-none absolute rounded-sm px-2 py-1 transition-opacity duration-200 ${fadeOpacity} ${
                     hudHighlight
                       ? 'bg-[rgba(15,23,42,0.72)] ring-1 ring-amber-400/70'
                       : 'bg-[rgba(15,23,42,0.45)]'
                   }`}
+                  style={
+                    isTouchDevice
+                      ? {
+                          left: 'max(8px, env(safe-area-inset-left, 0px))',
+                          top: 'calc(max(4px, env(safe-area-inset-top, 0px)) + 30px)',
+                        }
+                      : { left: '10px', top: '10px' }
+                  }
                 >
                   {!isExpanded ? (
                     /* Compact single-line collapsed summary */
@@ -1440,38 +1603,42 @@ export default function App() {
               );
             })()}
 
-            {/* Top-Right Minimalist Independent BGM Mute Toggle (does not affect SFX) */}
-            <button
-              type="button"
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleToggleBgmMute();
-              }}
-              aria-label={hud.bgmMuted ? '开启背景音乐' : '关闭背景音乐'}
-              title={hud.bgmMuted ? '背景音乐已静音（点击开启）' : '背景音乐播放中（点击静音）'}
-              className={`pointer-events-auto absolute right-[10px] top-[10px] z-20 w-7 h-7 rounded-sm flex items-center justify-center transition-colors cursor-pointer ${
-                hud.bgmMuted
-                  ? 'bg-[rgba(15,23,42,0.52)] text-slate-400 hover:text-slate-200'
-                  : 'bg-[rgba(15,23,42,0.45)] text-amber-300 hover:text-amber-200 hover:bg-[rgba(15,23,42,0.68)]'
-              }`}
-            >
-              {hud.bgmMuted ? (
-                <span className="relative flex items-center justify-center">
-                  <Music className="w-3.5 h-3.5 opacity-60" />
-                  <span className="absolute w-4 h-[1.5px] bg-red-400 rotate-45" />
-                </span>
-              ) : (
-                <span className="text-sm leading-none font-bold" aria-hidden="true">
-                  ♪
-                </span>
-              )}
-            </button>
+            {/* Top-Right Minimalist Independent BGM Mute Toggle (desktop only; mobile uses clean top-right bar) */}
+            {!isTouchDevice && (
+              <button
+                type="button"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleToggleBgmMute();
+                }}
+                aria-label={hud.bgmMuted ? '开启背景音乐' : '关闭背景音乐'}
+                title={hud.bgmMuted ? '背景音乐已静音（点击开启）' : '背景音乐播放中（点击静音）'}
+                className={`pointer-events-auto absolute right-[10px] top-[10px] z-20 w-7 h-7 rounded-sm flex items-center justify-center transition-colors cursor-pointer ${
+                  hud.bgmMuted
+                    ? 'bg-[rgba(15,23,42,0.52)] text-slate-400 hover:text-slate-200'
+                    : 'bg-[rgba(15,23,42,0.45)] text-amber-300 hover:text-amber-200 hover:bg-[rgba(15,23,42,0.68)]'
+                }`}
+              >
+                {hud.bgmMuted ? (
+                  <span className="relative flex items-center justify-center">
+                    <Music className="w-3.5 h-3.5 opacity-60" />
+                    <span className="absolute w-4 h-[1.5px] bg-red-400 rotate-45" />
+                  </span>
+                ) : (
+                  <span className="text-sm leading-none font-bold" aria-hidden="true">
+                    ♪
+                  </span>
+                )}
+              </button>
+            )}
 
             {/* Phase 3 Active 60-Second Extraction Countdown Banner */}
             {hud.phase === 'PLAYING' && hud.extractionCountdownActive && (
               <div
-                className={`pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 px-4 py-1.5 border backdrop-blur-[2px] flex items-center gap-2.5 text-xs font-semibold ${
+                className={`pointer-events-none absolute left-1/2 -translate-x-1/2 px-3 sm:px-4 py-1 sm:py-1.5 border backdrop-blur-[2px] flex items-center gap-2 text-[11px] sm:text-xs font-semibold ${
+                  isTouchDevice ? 'top-[max(4px,env(safe-area-inset-top))] scale-[0.84] origin-top' : 'top-2.5'
+                } ${
                   hud.extractionCountdown <= 15
                     ? 'bg-red-950/90 border-red-400 text-red-100'
                     : 'bg-[#0f1724]/90 border-emerald-400/90 text-emerald-200'
@@ -1491,7 +1658,11 @@ export default function App() {
 
             {/* Level 5 Active 90-Second Roadblock Defense + Bridge Durability + Armored Truck Banner */}
             {hud.phase === 'PLAYING' && hud.isDefenseLevel && (
-              <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5">
+              <div
+                className={`pointer-events-none absolute left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 ${
+                  isTouchDevice ? 'top-[max(4px,env(safe-area-inset-top))] scale-[0.78] origin-top' : 'top-2.5 gap-1.5'
+                }`}
+              >
                 <div
                   className={`px-3.5 py-1.5 border backdrop-blur-[2px] flex items-center gap-2.5 text-xs font-semibold whitespace-nowrap ${
                     (hud.hasDefenseBridge && hud.defenseBridgeHp <= 35) ||
@@ -1591,7 +1762,9 @@ export default function App() {
             {/* Level 6 Active Wounded Ally Escort, Kneeling Alert & 15s Riverbank Hold Banner */}
             {hud.phase === 'PLAYING' && hud.isEscortLevel && (
               <div
-                className={`pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 px-3.5 py-1.5 border backdrop-blur-[2px] flex items-center gap-2.5 text-xs font-semibold whitespace-nowrap ${
+                className={`pointer-events-none absolute left-1/2 -translate-x-1/2 px-3 sm:px-3.5 py-1 sm:py-1.5 border backdrop-blur-[2px] flex items-center gap-2 text-xs font-semibold whitespace-nowrap ${
+                  isTouchDevice ? 'top-[max(4px,env(safe-area-inset-top))] scale-[0.78] origin-top' : 'top-2.5 gap-2.5'
+                } ${
                   hud.riverHoldActive
                     ? 'bg-red-950/92 border-amber-400 text-amber-100 shadow-lg'
                     : hud.allyKneeling || hud.allyHp <= 2 || hud.allyLagging
@@ -1662,7 +1835,11 @@ export default function App() {
 
             {/* Level 7 Endless Last Stand Top Banner */}
             {hud.phase === 'PLAYING' && hud.isEndlessLevel && (
-              <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 px-4 py-1.5 bg-[#1b0e0d]/92 border border-red-500/85 backdrop-blur-[2px] flex items-center gap-2.5 text-xs font-semibold text-amber-100 whitespace-nowrap shadow-lg">
+              <div
+                className={`pointer-events-none absolute left-1/2 -translate-x-1/2 px-3 sm:px-4 py-1 sm:py-1.5 bg-[#1b0e0d]/92 border border-red-500/85 backdrop-blur-[2px] flex items-center gap-2 text-xs font-semibold text-amber-100 whitespace-nowrap shadow-lg ${
+                  isTouchDevice ? 'top-[max(4px,env(safe-area-inset-top))] scale-[0.82] origin-top' : 'top-2.5 gap-2.5'
+                }`}
+              >
                 <Flame className="w-4 h-4 shrink-0 text-red-400" />
                 <span className="text-amber-300 font-bold">第 {hud.endlessWave} 波攻势</span>
                 <span className="text-slate-500">|</span>
@@ -3441,7 +3618,6 @@ export default function App() {
                 </div>
               );
             })()}
-          </div>
         </div>
       </main>
 

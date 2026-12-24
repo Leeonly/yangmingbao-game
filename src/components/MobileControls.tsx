@@ -120,7 +120,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       engine.input.mouseScreenX = Math.max(0, Math.min(engine.viewWidth, sx));
       engine.input.mouseScreenY = Math.max(0, Math.min(engine.viewHeight, sy));
       engine.input.mouseX = engine.input.mouseScreenX + engine.cameraX;
-      engine.input.mouseY = engine.input.mouseScreenY;
+      engine.input.mouseY = engine.input.mouseScreenY + engine.cameraY;
     },
     [canvasRef, engineRef]
   );
@@ -474,7 +474,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     >
       {/* Right-half open touch-drag manual aim surface (sits behind action buttons) */}
       <div
-        className="absolute right-0 top-12 bottom-0 w-[52%] pointer-events-auto"
+        className="absolute right-0 top-11 bottom-0 w-[52%] pointer-events-auto"
         style={{ touchAction: 'none' }}
         onPointerDown={handleAimZoneDown}
         onPointerMove={handleAimZoneMove}
@@ -486,7 +486,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       {/* ================= LEFT-BOTTOM DYNAMIC VIRTUAL JOYSTICK ZONE ================= */}
       <div
         ref={joyZoneRef}
-        className="absolute left-0 bottom-0 w-[44%] h-[58%] pointer-events-auto"
+        className="absolute left-0 bottom-0 w-[40%] h-[58%] pointer-events-auto"
         style={{
           touchAction: 'none',
           paddingLeft: 'env(safe-area-inset-left, 0px)',
@@ -540,16 +540,16 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             )}
           </div>
         ) : (
-          /* Semi-transparent standby ring so player sees left-thumb area without blocking view */
+          /* Semi-transparent standby ring pinned tightly to bottom-left safe area */
           <div
             className="pointer-events-none absolute flex items-center justify-center"
             style={{
-              left: 'max(22px, env(safe-area-inset-left, 0px))',
-              bottom: 'max(22px, env(safe-area-inset-bottom, 0px))',
+              left: 'max(10px, env(safe-area-inset-left, 0px))',
+              bottom: 'max(10px, env(safe-area-inset-bottom, 0px))',
             }}
           >
-            <div className="w-[96px] h-[96px] rounded-full border border-slate-200/25 bg-slate-950/22 flex items-center justify-center">
-              <div className="w-[38px] h-[38px] rounded-full border border-slate-200/35 bg-slate-200/18 flex items-center justify-center">
+            <div className="w-[88px] h-[88px] rounded-full border border-slate-200/25 bg-slate-950/22 flex items-center justify-center">
+              <div className="w-[34px] h-[34px] rounded-full border border-slate-200/35 bg-slate-200/18 flex items-center justify-center">
                 <span className="text-[10px] font-semibold text-slate-200/65">移动</span>
               </div>
             </div>
@@ -557,12 +557,12 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         )}
       </div>
 
-      {/* ================= RIGHT-BOTTOM ARC ACTION BUTTON CLUSTER ================= */}
+      {/* ================= RIGHT-BOTTOM ARC ACTION BUTTON CLUSTER (edge-hugging) ================= */}
       <div
-        className="pointer-events-none absolute right-0 bottom-0 w-[236px] h-[228px]"
+        className="pointer-events-none absolute right-0 bottom-0 w-[216px] h-[206px]"
         style={{
-          marginRight: 'max(14px, env(safe-area-inset-right, 0px))',
-          marginBottom: 'max(14px, env(safe-area-inset-bottom, 0px))',
+          marginRight: 'max(8px, env(safe-area-inset-right, 0px))',
+          marginBottom: 'max(8px, env(safe-area-inset-bottom, 0px))',
         }}
       >
         {/* Contextual Button: Interact / Pull Up Ally / Plant Bomb / Takedown / Cut Wire (E) */}
@@ -573,7 +573,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           onPointerUp={handleInteractUp}
           onPointerCancel={handleInteractUp}
           onLostPointerCapture={() => releaseInteract()}
-          className={`pointer-events-auto absolute right-[156px] bottom-[96px] min-w-[60px] h-[60px] px-1.5 rounded-full border-2 flex flex-col items-center justify-center transition-all duration-150 ${
+          className={`pointer-events-auto absolute right-[144px] bottom-[84px] min-w-[56px] h-[56px] px-1.5 rounded-full border-2 flex flex-col items-center justify-center transition-all duration-150 ${
             pressed.interact ? 'scale-90' : 'scale-100'
           } ${
             hasInteract || hud.allyKneeling
@@ -602,7 +602,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               grenadePointerIdRef.current = null;
               setPressed((p) => ({ ...p, grenade: false }));
             }}
-            className={`pointer-events-auto absolute right-[104px] bottom-[10px] w-[56px] h-[56px] rounded-full border-2 flex flex-col items-center justify-center transition-transform duration-75 ${
+            className={`pointer-events-auto absolute right-[94px] bottom-[6px] w-[52px] h-[52px] rounded-full border-2 flex flex-col items-center justify-center transition-transform duration-75 ${
               pressed.grenade ? 'scale-90' : 'scale-100'
             } ${
               noGrenades
@@ -616,7 +616,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             <Flame className="w-4 h-4 shrink-0" />
             <span className="text-[10px] font-bold leading-none mt-0.5">手雷</span>
             <span
-              className={`absolute -top-1 -right-1 min-w-[20px] h-[20px] px-1 rounded-full text-[10px] font-mono font-bold flex items-center justify-center border ${
+              className={`absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-mono font-bold flex items-center justify-center border ${
                 noGrenades
                   ? 'bg-slate-800 border-slate-600 text-slate-400'
                   : 'bg-amber-400 border-amber-100 text-slate-950'
@@ -638,7 +638,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             rollPointerIdRef.current = null;
             setPressed((p) => ({ ...p, roll: false }));
           }}
-          className={`pointer-events-auto absolute right-[86px] bottom-[76px] w-[56px] h-[56px] rounded-full border-2 overflow-hidden flex flex-col items-center justify-center transition-transform duration-75 ${
+          className={`pointer-events-auto absolute right-[78px] bottom-[68px] w-[52px] h-[52px] rounded-full border-2 overflow-hidden flex flex-col items-center justify-center transition-transform duration-75 ${
             pressed.roll ? 'scale-90' : 'scale-100'
           } ${
             rollOnCooldown
@@ -660,7 +660,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           )}
           <div className="relative z-10 flex flex-col items-center justify-center">
             {rollOnCooldown ? (
-              <span className="font-mono tabular-nums text-xs font-bold text-sky-200">
+              <span className="font-mono tabular-nums text-[11px] font-bold text-sky-200">
                 {hud.rollCooldownLeft.toFixed(1)}s
               </span>
             ) : (
@@ -684,7 +684,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               reloadPointerIdRef.current = null;
               setPressed((p) => ({ ...p, reload: false }));
             }}
-            className={`pointer-events-auto absolute right-[12px] bottom-[104px] w-[56px] h-[56px] rounded-full border-2 overflow-hidden flex flex-col items-center justify-center transition-transform duration-75 ${
+            className={`pointer-events-auto absolute right-[8px] bottom-[92px] w-[52px] h-[52px] rounded-full border-2 overflow-hidden flex flex-col items-center justify-center transition-transform duration-75 ${
               pressed.reload ? 'scale-90' : 'scale-100'
             } ${
               hud.isReloading
@@ -711,7 +711,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               <RefreshCw
                 className={`w-3.5 h-3.5 shrink-0 ${hud.isReloading ? 'animate-spin' : ''}`}
               />
-              <span className="font-mono tabular-nums text-[10px] font-bold leading-none mt-0.5">
+              <span className="font-mono tabular-nums text-[9px] font-bold leading-none mt-0.5">
                 {hud.isReloading ? '换弹' : `${hud.magAmmo}/${hud.ammoReserve}`}
               </span>
             </div>
@@ -726,7 +726,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           onPointerUp={handleFireUp}
           onPointerCancel={handleFireUp}
           onLostPointerCapture={() => releaseFire()}
-          className={`pointer-events-auto absolute right-[4px] bottom-[8px] w-[80px] h-[80px] rounded-full border-2 flex flex-col items-center justify-center transition-transform duration-75 ${
+          className={`pointer-events-auto absolute right-[2px] bottom-[4px] w-[74px] h-[74px] rounded-full border-2 flex flex-col items-center justify-center transition-transform duration-75 ${
             pressed.fire ? 'scale-92' : 'scale-100'
           } ${
             isReconOnly
