@@ -50,3 +50,32 @@
   touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
 }
+
+@keyframes prologueFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.prologue-fade-in {
+  animation: prologueFadeIn 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.prologue-paper-texture {
+  background-image:
+    radial-gradient(circle at 18% 12%, rgba(185, 28, 28, 0.16), transparent 46%),
+    radial-gradient(circle at 86% 88%, rgba(217, 119, 6, 0.14), transparent 44%),
+    repeating-linear-gradient(
+      0deg,
+      rgba(245, 222, 179, 0.028) 0px,
+      rgba(245, 222, 179, 0.028) 1px,
+      transparent 1px,
+      transparent 24px
+    );
+}
+

@@ -2337,6 +2337,10 @@ export function buildEnemyUnit(
     panicDodgeDir: null,
     staggerTimer: 0,
     weaponLooted: false,
+    lostTargetTimer: 0,
+    stagnantTimer: 0,
+    returningHome: false,
+    disengageGraceTimer: 0,
   };
 }
 

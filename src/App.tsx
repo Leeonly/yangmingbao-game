@@ -23,6 +23,7 @@ import {
   RotateCcw,
   Shield,
   Smartphone,
+  Sword,
   Trash2,
   Volume2,
   VolumeX,
@@ -257,6 +258,9 @@ export default function App() {
   const engineRef = useRef<GameEngine | null>(null);
   const rendererRef = useRef<GameRenderer | null>(null);
   const [saveData, setSaveData] = useState<GameSaveData>(() => loadSave());
+  const [showPrologue, setShowPrologue] = useState(true);
+  const showPrologueRef = useRef(true);
+  showPrologueRef.current = showPrologue;
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const showResetConfirmRef = useRef(false);
   showResetConfirmRef.current = showResetConfirm;
@@ -288,6 +292,7 @@ export default function App() {
     levelSubtitle: DEFAULT_LEVEL.subtitle,
     telegramCode: DEFAULT_LEVEL.dialogue.telegramCode,
     telegramSubtitle: null,
+    openingTipActive: false,
     radioLine: null,
     victoryClosingLine: DEFAULT_LEVEL.dialogue.victoryClosing,
     defeatClosingLine: DEFAULT_LEVEL.dialogue.defeatClosing,
@@ -543,6 +548,15 @@ export default function App() {
     engineRef.current?.toggleBgmMute();
   }, []);
 
+  const handleDismissOpeningTip = useCallback(() => {
+    engineRef.current?.dismissOpeningTip();
+  }, []);
+
+  const handleDismissPrologue = useCallback(() => {
+    engineRef.current?.unlockAudio();
+    setShowPrologue(false);
+  }, []);
+
   // Auto-save campaign victory records (L1-L6) & sync endless best records (L7) on phase transition
   const lastSavedPhaseRef = useRef<HudSnapshot['phase']>('TITLE');
   useEffect(() => {
@@ -793,7 +807,7 @@ export default function App() {
       if (
         code === 'ShiftLeft' ||
         code === 'ShiftRight' ||
-        (isSpace && engine.phase === 'PLAYING')
+        (isSpace && engine.phase === 'PLAYING' && !engine.openingTipActive)
       ) {
         if (!e.repeat) {
           engine.input.shiftJustPressed = true;
@@ -812,6 +826,10 @@ export default function App() {
       }
 
       if (code === 'Escape' && !e.repeat) {
+        if (showPrologueRef.current) {
+          setShowPrologue(false);
+          return;
+        }
         engine.togglePause();
       }
 
@@ -821,6 +839,7 @@ export default function App() {
       }
 
       if (code === 'KeyR' && !e.repeat) {
+        if (showPrologueRef.current) return;
         if (engine.phase === 'PLAYING') {
           engine.input.reloadJustPressed = true;
         } else if (engine.phase === 'VICTORY' || engine.phase === 'DEFEAT') {
@@ -830,6 +849,14 @@ export default function App() {
 
       if ((code === 'Enter' || isSpace) && !e.repeat) {
         if (showResetConfirmRef.current) return;
+        if (showPrologueRef.current) {
+          setShowPrologue(false);
+          return;
+        }
+        if (engine.phase === 'PLAYING' && engine.openingTipActive) {
+          engine.dismissOpeningTip();
+          return;
+        }
         if (engine.phase === 'TITLE' || engine.phase === 'VICTORY' || engine.phase === 'DEFEAT') {
           restartRef.current();
         } else if (engine.phase === 'PAUSED') {
@@ -1187,8 +1214,25 @@ export default function App() {
           <div className="pointer-events-auto flex items-center gap-1 shrink-0">
             <button
               type="button"
+              onClick={handleToggleBgmMute}
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-sm bg-[#0b111b]/72 active:bg-slate-700/85 border border-slate-700/75 text-slate-200 cursor-pointer"
+              aria-label={hud.bgmMuted ? '开启背景音乐' : '静音背景音乐'}
+              title={hud.bgmMuted ? '背景音乐已静音（点击开启）' : '背景音乐播放中（点击静音）'}
+            >
+              {hud.bgmMuted ? (
+                <span className="relative flex items-center justify-center">
+                  <Music className="w-4 h-4 text-slate-400 opacity-75" />
+                  <span className="absolute w-4 h-[1.5px] bg-red-400 rotate-45" />
+                </span>
+              ) : (
+                <Music className="w-4 h-4 text-amber-300" />
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={handleToggleMute}
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-sm bg-[#0b111b]/72 active:bg-slate-700/85 border border-slate-700/75 text-slate-200 cursor-pointer"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-sm bg-[#0b111b]/72 active:bg-slate-700/85 border border-slate-700/75 text-slate-200 cursor-pointer"
               aria-label={hud.muted ? '开启音效' : '静音'}
             >
               {hud.muted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4 text-amber-300" />}
@@ -1682,7 +1726,7 @@ export default function App() {
               );
             })()}
 
-            {/* Top-Right Minimalist Independent BGM Mute Toggle (desktop only; mobile uses clean top-right bar) */}
+            {/* Top-Right Minimalist Independent BGM Mute Toggle (desktop; mobile uses top-right bar) */}
             {!isTouchDevice && (
               <button
                 type="button"
@@ -1693,21 +1737,19 @@ export default function App() {
                 }}
                 aria-label={hud.bgmMuted ? '开启背景音乐' : '关闭背景音乐'}
                 title={hud.bgmMuted ? '背景音乐已静音（点击开启）' : '背景音乐播放中（点击静音）'}
-                className={`pointer-events-auto absolute right-[10px] top-[10px] z-20 w-7 h-7 rounded-sm flex items-center justify-center transition-colors cursor-pointer ${
+                className={`pointer-events-auto absolute right-[10px] top-[10px] z-30 w-8 h-8 rounded-sm border flex items-center justify-center transition-colors cursor-pointer ${
                   hud.bgmMuted
-                    ? 'bg-[rgba(15,23,42,0.52)] text-slate-400 hover:text-slate-200'
-                    : 'bg-[rgba(15,23,42,0.45)] text-amber-300 hover:text-amber-200 hover:bg-[rgba(15,23,42,0.68)]'
+                    ? 'bg-[rgba(15,23,42,0.62)] border-slate-600/70 text-slate-400 hover:text-slate-200'
+                    : 'bg-[rgba(15,23,42,0.58)] border-amber-400/50 text-amber-300 hover:text-amber-200 hover:bg-[rgba(15,23,42,0.78)]'
                 }`}
               >
                 {hud.bgmMuted ? (
                   <span className="relative flex items-center justify-center">
-                    <Music className="w-3.5 h-3.5 opacity-60" />
+                    <Music className="w-3.5 h-3.5 opacity-65" />
                     <span className="absolute w-4 h-[1.5px] bg-red-400 rotate-45" />
                   </span>
                 ) : (
-                  <span className="text-sm leading-none font-bold" aria-hidden="true">
-                    ♪
-                  </span>
+                  <Music className="w-3.5 h-3.5" />
                 )}
               </button>
             )}
@@ -1956,28 +1998,47 @@ export default function App() {
               </div>
             )}
 
-            {/* Level 1 Opening 3.5-Second Ultra-Minimal Stealth Guidance Tip */}
-            {hud.phase === 'PLAYING' && hud.levelId === 1 && hud.elapsedTime < 3.65 && (
+            {/* Level 1 Opening Centered Semi-Transparent Stealth Tip Card */}
+            {hud.phase === 'PLAYING' && hud.levelId === 1 && hud.openingTipActive && (
               <div
-                className={`pointer-events-none absolute left-1/2 -translate-x-1/2 bg-[#0b111b]/74 border border-red-400/50 backdrop-blur-[2px] shadow-lg flex items-center gap-2 whitespace-nowrap transition-opacity duration-500 ${
-                  hud.elapsedTime >= 3.0 ? 'opacity-0' : 'opacity-100'
-                } ${
-                  isTouchDevice
-                    ? 'top-12 px-3 py-1 text-[11px] text-slate-100'
-                    : 'top-3 px-3.5 py-1.5 text-xs text-slate-100'
-                }`}
+                className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center p-4 bg-[#070b12]/32"
+                onMouseDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
               >
-                <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0" />
-                <span className="font-medium tracking-wide">
-                  {isTouchDevice
-                    ? '移动靠近敌军背后 → 点攻击键暗杀'
-                    : '移动靠近敌军背后 → 左键暗杀摸哨'}
-                </span>
+                <div className="relative w-full max-w-[336px] sm:max-w-[388px] bg-[#0e1522]/86 border border-amber-400/60 backdrop-blur-[3px] shadow-[0_14px_40px_rgba(0,0,0,0.68)] px-5 py-4 text-left">
+                  <span className="pointer-events-none absolute top-0 left-0 w-2.5 h-2.5 border-t-2 border-l-2 border-amber-300/90" />
+                  <span className="pointer-events-none absolute top-0 right-0 w-2.5 h-2.5 border-t-2 border-r-2 border-amber-300/90" />
+                  <span className="pointer-events-none absolute bottom-0 left-0 w-2.5 h-2.5 border-b-2 border-l-2 border-amber-300/90" />
+                  <span className="pointer-events-none absolute bottom-0 right-0 w-2.5 h-2.5 border-b-2 border-r-2 border-amber-300/90" />
+
+                  <div className="flex items-center gap-2 pb-2.5 mb-2.5 border-b border-amber-400/25">
+                    <Sword className="w-4 h-4 text-red-400 shrink-0" />
+                    <h3 className="text-sm sm:text-[15px] font-bold tracking-wider text-amber-200">
+                      行动提示 · 潜行摸哨
+                    </h3>
+                  </div>
+
+                  <p className="text-xs sm:text-[13px] leading-relaxed text-slate-200/95 mb-4">
+                    本关仅使用冷兵器（大刀/匕首）。从敌军背后靠近出现
+                    <span className="text-red-400 font-semibold">【红色暗杀标记】</span>
+                    {isTouchDevice
+                      ? '时，点击攻击键即可一击必杀。'
+                      : '时，点击左键即可一击必杀。'}
+                  </p>
+
+                  <button
+                    type="button"
+                    onClick={handleDismissOpeningTip}
+                    className="w-full min-h-[42px] px-4 py-2 bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-[#130f0a] font-bold text-sm tracking-widest border border-amber-200/70 shadow-md transition-colors cursor-pointer"
+                  >
+                    我知道了
+                  </button>
+                </div>
               </div>
             )}
 
             {/* Opening 3-Second Telegram Subtitle */}
-            {hud.phase === 'PLAYING' && hud.telegramSubtitle && (
+            {hud.phase === 'PLAYING' && !hud.openingTipActive && hud.telegramSubtitle && (
               <div
                 className={`pointer-events-none absolute left-1/2 -translate-x-1/2 max-w-[68%] bg-[#17130d]/92 border border-[#a88e5d]/85 px-4 py-2 shadow-xl flex items-center gap-2.5 text-xs text-[#f8eedb] ${
                   isTouchDevice ? 'bottom-6' : 'bottom-3'
@@ -3723,6 +3784,106 @@ export default function App() {
       {/* Touch-only Multi-Touch Virtual Joystick & Ergonomic Action Pad (strictly hidden on desktop) */}
       {isTouchDevice && (
         <MobileControls engineRef={engineRef} canvasRef={canvasRef} hud={hud} visible={isTouchDevice} />
+      )}
+
+      {/* Opening Background Prologue Overlay (Classified Wartime Military Order) */}
+      {showPrologue && (
+        <div
+          className="fixed inset-0 z-[45] bg-[#080605]/92 backdrop-blur-[3px] flex items-center justify-center p-2.5 sm:p-6 [@media(max-height:500px)]:p-2 overflow-y-auto touch-scroll-y"
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            engineRef.current?.unlockAudio();
+          }}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            engineRef.current?.unlockAudio();
+          }}
+        >
+          <div className="prologue-paper-texture relative w-full max-w-[600px] [@media(max-height:500px)]:max-w-[660px] my-auto bg-[#16110c]/96 border border-[#8c5a3c]/75 shadow-[0_0_0_1px_rgba(127,29,29,0.55),0_20px_56px_rgba(0,0,0,0.88),inset_0_0_38px_rgba(127,29,29,0.22)] px-4 py-3.5 sm:px-8 sm:py-6 [@media(max-height:500px)]:px-5 [@media(max-height:500px)]:py-3 text-left">
+            {/* Crimson-Gold Military Order Corner Brackets */}
+            <span className="pointer-events-none absolute top-0 left-0 w-3.5 h-3.5 border-t-2 border-l-2 border-red-500/90" />
+            <span className="pointer-events-none absolute top-0 right-0 w-3.5 h-3.5 border-t-2 border-r-2 border-amber-400/85" />
+            <span className="pointer-events-none absolute bottom-0 left-0 w-3.5 h-3.5 border-b-2 border-l-2 border-amber-400/85" />
+            <span className="pointer-events-none absolute bottom-0 right-0 w-3.5 h-3.5 border-b-2 border-r-2 border-red-500/90" />
+
+            {/* Subtle Top Red-Amber Gunsmoke Accent Line */}
+            <div className="pointer-events-none absolute inset-x-4 top-0 h-[2px] bg-gradient-to-r from-red-700/85 via-amber-400/75 to-red-700/85" />
+
+            {/* Header Row: Classified Stamp + Title + Skip Button */}
+            <div
+              className="prologue-fade-in flex items-center justify-between gap-2 pb-2 sm:pb-3 mb-2.5 sm:mb-4 [@media(max-height:500px)]:pb-1.5 [@media(max-height:500px)]:mb-2 border-b border-[#7a5b3b]/55"
+              style={{ animationDelay: '0.06s' }}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="shrink-0 px-1.5 py-0.5 text-[10px] sm:text-[11px] font-black tracking-widest text-red-200 bg-red-900/70 border border-red-500/80 -rotate-2 shadow-sm">
+                  绝密
+                </span>
+                <h2 className="text-xs sm:text-[15px] [@media(max-height:500px)]:text-[13px] font-bold font-mono tracking-wider text-[#f3d69b] truncate">
+                  绝密军令 · 1937年10月19日 · 山西代县
+                </h2>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleDismissPrologue}
+                className="shrink-0 px-2.5 py-1 text-[11px] sm:text-xs font-medium tracking-wider text-[#d6c29f]/90 hover:text-amber-100 bg-[#1f1811]/85 hover:bg-[#2c2117] border border-[#7c6244]/65 hover:border-amber-400/70 transition-colors cursor-pointer"
+              >
+                跳过
+              </button>
+            </div>
+
+            {/* Staggered Paragraphs */}
+            <div className="space-y-2 sm:space-y-3 text-[13px] sm:text-[15px] leading-relaxed sm:leading-[1.75] [@media(max-height:500px)]:space-y-1.5 [@media(max-height:500px)]:text-[13px] [@media(max-height:500px)]:leading-[1.52] text-[#ede1cb]/95">
+              <p className="prologue-fade-in" style={{ animationDelay: '0.32s' }}>
+                忻口前线告急。日军{' '}
+                <span className="font-mono font-bold text-amber-300 bg-red-950/65 border border-red-500/45 px-1.5 py-0.5 mx-0.5">
+                  24架
+                </span>{' '}
+                战机盘踞阳明堡机场，昼夜狂轰滥炸，我军防线岌岌可危。
+              </p>
+
+              <p className="prologue-fade-in" style={{ animationDelay: '1.15s' }}>
+                敌军外围暗哨林立、机枪如林。而我八路军{' '}
+                <span className="font-bold text-[#fde68a] border-b border-amber-400/75 pb-[1px]">
+                  129师769团三营
+                </span>
+                ，奉命趁夜色泅渡滹沱河，孤军潜入敌后。
+              </p>
+
+              <p className="prologue-fade-in text-[#e0d2b8]/95" style={{ animationDelay: '1.98s' }}>
+                没有重炮，没有空中支援。只有背上的大刀、腰间的手榴弹，和必须拿下的命令。
+              </p>
+            </div>
+
+            {/* Highlighted Closing Oath */}
+            <div
+              className="prologue-fade-in mt-3 sm:mt-4 [@media(max-height:500px)]:mt-2 pl-3 sm:pl-4 pr-3 py-1.5 sm:py-2.5 [@media(max-height:500px)]:py-1.5 border-l-[3px] border-red-500 bg-gradient-to-r from-red-950/65 via-[#2a1510]/55 to-transparent"
+              style={{ animationDelay: '2.78s' }}
+            >
+              <p className="text-sm sm:text-[17px] [@media(max-height:500px)]:text-[14px] font-black tracking-[0.12em] text-[#fde68a] drop-shadow-[0_1px_10px_rgba(220,38,38,0.55)]">
+                「今夜，不毁敌机，誓不生还。」
+              </p>
+            </div>
+
+            {/* Bottom Prominent Action Bar (always clickable, landscape-safe) */}
+            <div
+              className="prologue-fade-in mt-3.5 sm:mt-5 pt-2.5 sm:pt-3.5 [@media(max-height:500px)]:mt-2.5 [@media(max-height:500px)]:pt-2 border-t border-[#7a5b3b]/45 flex items-center justify-between gap-3"
+              style={{ animationDelay: '0.18s' }}
+            >
+              <span className="hidden sm:inline-block text-[11px] font-mono tracking-widest text-[#a68f6d]">
+                密电编号 · YM-1937-1019
+              </span>
+
+              <button
+                type="button"
+                onClick={handleDismissPrologue}
+                className="w-full sm:w-auto min-h-[42px] sm:min-h-[44px] px-7 py-2 bg-gradient-to-r from-red-800 via-red-700 to-amber-700 hover:from-red-700 hover:via-red-600 hover:to-amber-600 active:scale-[0.99] text-[#fef3c7] font-bold text-sm sm:text-[15px] tracking-[0.2em] border border-amber-300/75 shadow-[0_0_22px_rgba(220,38,38,0.38)] transition-all cursor-pointer whitespace-nowrap"
+              >
+                领命出击
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Portrait Orientation Prompt Overlay for Touch Devices (auto-hides in landscape + manual dismiss button) */}

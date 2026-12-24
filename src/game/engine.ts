@@ -77,6 +77,7 @@ import type {
   ScorchMark,
   Searchlight,
   SorghumPatch,
+  SpeechBubble,
   Vec2,
   WireBreachNode,
   WoundedAlly,
@@ -219,6 +220,9 @@ export class GameEngine {
   public bloodDecals: BloodDecal[] = [];
   public explosionLights: Array<{ x: number; y: number; radius: number; life: number; maxLife: number }> = [];
   public floatingTexts: FloatingText[] = [];
+  public speechBubbles: SpeechBubble[] = [];
+  private speechCooldowns: Map<string, number> = new Map();
+  private nextSpeechBubbleId = 1;
 
   public objectives: MissionObjective[] = [];
   public pendingReinforcement: PendingReinforcement | null = null;
@@ -260,6 +264,7 @@ export class GameEngine {
   // Level narrative: 3s opening telegram subtitle & key-node radio dialogue
   public telegramTimer = 0;
   public telegramSubtitle: string | null = null;
+  public openingTipActive = false;
   public radioTimer = 0;
   public radioLine: RadioCaption | null = null;
   private urgentRadioPlayed = false;
@@ -586,6 +591,8 @@ export class GameEngine {
     this.bloodDecals = [];
     this.explosionLights = [];
     this.floatingTexts = [];
+    this.speechBubbles = [];
+    this.speechCooldowns.clear();
     this.pendingReinforcement = null;
     this.reinforcementTimer = 0;
     this.reinforcementActive = false;
@@ -615,6 +622,7 @@ export class GameEngine {
     this.nextStageBonusSaved = false;
     this.telegramSubtitle = nextPhase === 'PLAYING' ? lvl.dialogue.openingTelegram : null;
     this.telegramTimer = nextPhase === 'PLAYING' ? 3.2 : 0;
+    this.openingTipActive = nextPhase === 'PLAYING' && lvl.id === 1;
     this.radioLine = null;
     this.radioTimer = 0;
     this.urgentRadioPlayed = false;
@@ -765,8 +773,9 @@ export class GameEngine {
   }
 
   public returnToTitle(): void {
-    soundEngine.setBgmPaused(true);
     this.resetWorld('TITLE');
+    soundEngine.setBgmPaused(false);
+    this.syncBgmMode();
   }
 
   public syncFromResetSave(): void {
@@ -797,12 +806,26 @@ export class GameEngine {
 
   public unlockAudio(): void {
     soundEngine.unlock();
-    if (this.phase === 'PLAYING') {
+    if (this.phase === 'PLAYING' || this.phase === 'TITLE') {
+      soundEngine.setBgmPaused(false);
       this.syncBgmMode();
     }
   }
 
+  public dismissOpeningTip(): void {
+    if (!this.openingTipActive) return;
+    this.openingTipActive = false;
+    this.input.eJustPressed = false;
+    this.input.shiftJustPressed = false;
+    this.input.grenadeJustPressed = false;
+    this.input.reloadJustPressed = false;
+    this.input.mouseDown = false;
+    this.unlockAudio();
+    this.pushHud(true);
+  }
+
   public togglePause(): void {
+    if (this.openingTipActive) return;
     if (this.phase === 'PLAYING') {
       this.phase = 'PAUSED';
       soundEngine.setBgmPaused(true);
@@ -825,7 +848,8 @@ export class GameEngine {
 
   public toggleBgmMute(): boolean {
     const bgmMuted = soundEngine.toggleBgmMute();
-    if (!bgmMuted && this.phase === 'PLAYING') {
+    if (!bgmMuted && (this.phase === 'PLAYING' || this.phase === 'TITLE')) {
+      soundEngine.setBgmPaused(false);
       this.syncBgmMode();
     }
     this.pushHud(true);
@@ -833,7 +857,16 @@ export class GameEngine {
   }
 
   private syncBgmMode(): void {
+    if (this.phase === 'TITLE') {
+      soundEngine.setBgmMode('STEALTH');
+      return;
+    }
     if (this.phase !== 'PLAYING') return;
+
+    const anyEnemyAlerted = this.enemies.some(
+      (e) => e.alive && (e.state === 'alert' || e.suspicion >= 1)
+    );
+
     if (
       (this.extractionCountdownActive && this.extractionCountdown <= 15) ||
       (this.isDefenseLevel() &&
@@ -847,6 +880,7 @@ export class GameEngine {
       soundEngine.setBgmMode('URGENT');
     } else if (
       this.alertStatus === 'ALERT' ||
+      anyEnemyAlerted ||
       this.currentLevel.startInCombat ||
       this.aircraft.some((a) => a.state === 'destroyed') ||
       this.bunkers.some((b) => b.state === 'destroyed')
@@ -1152,6 +1186,7 @@ export class GameEngine {
       levelSubtitle: this.currentLevel.subtitle,
       telegramCode: this.currentLevel.dialogue.telegramCode,
       telegramSubtitle: this.telegramSubtitle,
+      openingTipActive: this.openingTipActive,
       radioLine: this.radioLine,
       victoryClosingLine: this.currentLevel.dialogue.victoryClosing,
       defeatClosingLine: this.currentLevel.dialogue.defeatClosing,
@@ -1352,6 +1387,10 @@ export class GameEngine {
         enemy.state = 'alert';
         enemy.suspicion = 1;
         enemy.alertPopTimer = 1.1;
+        enemy.lostTargetTimer = 0;
+        enemy.stagnantTimer = 0;
+        enemy.returningHome = false;
+        enemy.disengageGraceTimer = 0;
         enemy.fireCooldown = Math.max(enemy.fireCooldown, 0.35 + Math.random() * 0.45);
       }
     }
@@ -1390,6 +1429,16 @@ export class GameEngine {
       this.input.eJustPressed = false;
       this.input.shiftJustPressed = false;
       this.input.grenadeJustPressed = false;
+      return;
+    }
+
+    // Level 1 opening stealth tip card pauses enemy movement & mission timer until dismissed
+    if (this.openingTipActive) {
+      this.input.eJustPressed = false;
+      this.input.shiftJustPressed = false;
+      this.input.grenadeJustPressed = false;
+      this.input.reloadJustPressed = false;
+      this.input.mouseDown = false;
       return;
     }
 
@@ -1670,6 +1719,7 @@ export class GameEngine {
         this.spawnImpactSparks(dx, dy, '#fde047', 14);
         this.spawnImpactSparks(dx, dy, '#4ade80', 8);
         this.spawnFloatingText(dx, dy - 22, '弹药补给！备弹+18 · 手榴弹满载', '#fde047');
+        this.triggerPlayerSpeech('loot');
         this.pushHud(true);
       }
     }
@@ -2520,6 +2570,20 @@ export class GameEngine {
     }
     if (!this.reinforcementActive) return;
 
+    // In stealth/infiltration missions (non-startInCombat, outside extraction countdown),
+    // pause alert reinforcement countdowns when NO enemy currently has active visual contact
+    // so newly spawned alert troops never sabotage the 5-second disengage & alarm reset!
+    const isStealthMission =
+      !this.currentLevel.startInCombat && !this.extractionCountdownActive;
+    if (isStealthMission && this.alertStatus === 'ALERT') {
+      const hasActiveContact = this.enemies.some(
+        (e) => e.alive && e.state === 'alert' && e.lostTargetTimer < 1.5
+      );
+      if (!hasActiveContact) {
+        return;
+      }
+    }
+
     // If a 2-second gate warning is currently flashing, count it down then spawn
     if (this.pendingReinforcement) {
       this.pendingReinforcement.countdown -= dt;
@@ -2700,7 +2764,15 @@ export class GameEngine {
             ? 24
             : clamp(pending.gate.y + offset, 60, this.worldHeight - 60);
 
-      const state: 'patrol' | 'alert' = this.alertStatus === 'ALERT' ? 'alert' : 'patrol';
+      const isStealthMission =
+        !this.currentLevel.startInCombat && !this.extractionCountdownActive;
+      const hasActiveContact = this.enemies.some(
+        (e) => e.alive && e.state === 'alert' && e.lostTargetTimer < 2.0
+      );
+      const state: 'patrol' | 'alert' =
+        this.alertStatus === 'ALERT' && (!isStealthMission || hasActiveContact)
+          ? 'alert'
+          : 'patrol';
       const targetPos: Vec2 = this.isDefenseLevel()
         ? {
             x: breachTargetX,
@@ -3327,6 +3399,7 @@ export class GameEngine {
 
     soundEngine.playWeaponCapture();
     this.spawnImpactSparks(p.x, p.y, '#fde047', 10);
+    this.triggerPlayerSpeech('loot');
     this.pushHud(true);
   }
 
@@ -3411,6 +3484,8 @@ export class GameEngine {
           wasCounter ? '#fde047' : '#f87171',
           0.72
         );
+        this.triggerEnemySpeech(target, 'assassinated', true);
+        this.triggerPlayerSpeech('assassinate');
 
         if (target.isCourier) {
           this.dropCourierTelegram(target);
@@ -3487,6 +3562,9 @@ export class GameEngine {
       soundEngine.playSilentKill();
     } else {
       soundEngine.playBladeSlash(hitAny);
+      if (!p.hasFirearm || p.magAmmo <= 0) {
+        this.triggerPlayerSpeech('melee_desperate');
+      }
     }
 
     if (capturedCorpse) {
@@ -3594,6 +3672,7 @@ export class GameEngine {
         if (!e.suspicionSoundPlayed) {
           e.suspicionSoundPlayed = true;
           soundEngine.playSuspicionCue();
+          this.triggerEnemySpeech(e, 'suspicious');
         }
       }
     }
@@ -3646,6 +3725,7 @@ export class GameEngine {
           if (!e.suspicionSoundPlayed) {
             e.suspicionSoundPlayed = true;
             soundEngine.playSuspicionCue();
+            this.triggerEnemySpeech(e, 'suspicious');
           }
           if (d < nearestDist) {
             nearestDist = d;
@@ -3896,6 +3976,7 @@ export class GameEngine {
         p.rollCooldown = Math.max(p.rollCooldown, ROLL_COOLDOWN * 0.65);
         this.spawnFloatingText(ally.x, ally.y - 26, '扶稳跟紧！移速提升', '#4ade80');
       }
+      this.triggerPlayerSpeech('rescue');
       this.pushHud(true);
       return;
     }
@@ -4368,6 +4449,8 @@ export class GameEngine {
       wasCounterKill ? '#fde047' : '#f87171',
       0.72
     );
+    this.triggerEnemySpeech(enemy, 'assassinated', true);
+    this.triggerPlayerSpeech('assassinate');
 
     if (enemy.isCourier) {
       this.dropCourierTelegram(enemy);
@@ -4499,6 +4582,7 @@ export class GameEngine {
             `为${this.woundedAlly.name}包扎 +1 血`,
             '#4ade80'
           );
+          this.triggerPlayerSpeech('rescue');
           this.pushHud(true);
         } else {
           continue;
@@ -4522,6 +4606,7 @@ export class GameEngine {
           gainedGrenade ? '弹药箱 · 备弹+10 · 手榴弹+1!' : '弹药箱 · 备弹+10 · 射速提升!',
           '#fde047'
         );
+        this.triggerPlayerSpeech('loot');
         this.pushHud(true);
       }
     }
@@ -4697,11 +4782,17 @@ export class GameEngine {
     e.waitTimer = 0;
     e.lastKnownPlayerPos = { x: p.x, y: p.y };
     e.losLostTimer = 0;
+    e.lostTargetTimer = 0;
+    e.stagnantTimer = 0;
+    e.returningHome = false;
+    e.disengageGraceTimer = 0;
     if (isCloseBump) {
       // Smooth turning handles rotation (~0.5s); only tighten response readiness
       e.fireCooldown = Math.min(e.fireCooldown, 0.35);
     }
     soundEngine.playEnemySpotAlert();
+    this.triggerEnemySpeech(e, 'spotted');
+    this.triggerPlayerSpeech('spotted');
 
     // Cooperative Shout (传声筒机制): visual shout ring + chain-alert companions within 220px to flank!
     this.waves.push({
@@ -4721,6 +4812,8 @@ export class GameEngine {
         ally !== e &&
         ally.alive &&
         ally.state === 'patrol' &&
+        !ally.returningHome &&
+        ally.disengageGraceTimer <= 0 &&
         dist(e.x, e.y, ally.x, ally.y) <= 220
     );
     chainBuddies.forEach((backupBuddy, idx) => {
@@ -4736,6 +4829,8 @@ export class GameEngine {
       backupBuddy.rallyTarget = { x: flankX, y: flankY };
       backupBuddy.lastKnownPlayerPos = { x: p.x, y: p.y };
       backupBuddy.losLostTimer = 0;
+      backupBuddy.lostTargetTimer = 0;
+      backupBuddy.stagnantTimer = 0;
       if (isLocalChaseMode && localChaseDur !== undefined) {
         backupBuddy.chaseTimer = localChaseDur;
       }
@@ -4782,6 +4877,7 @@ export class GameEngine {
     const p = this.player;
     const localChaseDur = this.currentLevel.localAlertChaseDuration;
     const isLocalChaseMode = localChaseDur !== undefined && localChaseDur > 0;
+    const fenceBlockers = this.obstacles.filter((o) => !o.destroyed && o.kind === 'fence');
 
     for (const e of this.enemies) {
       if (!e.alive) continue;
@@ -4799,6 +4895,7 @@ export class GameEngine {
       if (e.reloadRushTimer > 0) e.reloadRushTimer = Math.max(0, e.reloadRushTimer - dt);
       if (e.sabotageCooldown > 0) e.sabotageCooldown = Math.max(0, e.sabotageCooldown - dt);
       if (e.coverSearchCooldown > 0) e.coverSearchCooldown = Math.max(0, e.coverSearchCooldown - dt);
+      if (e.disengageGraceTimer > 0) e.disengageGraceTimer = Math.max(0, e.disengageGraceTimer - dt);
       if (e.guardTimer > 0) {
         e.guardTimer = Math.max(0, e.guardTimer - dt);
         if (e.guardTimer === 0) e.guardingOfficerId = null;
@@ -4918,6 +5015,9 @@ export class GameEngine {
         : e.visionRange;
       const effectiveFov = e.vigilantTimer > 0 ? e.visionFov * 1.45 : e.visionFov;
 
+      const blockedByFence =
+        fenceBlockers.length > 0 && !hasLineOfSight(e.x, e.y, p.x, p.y, fenceBlockers);
+
       // 2) Forward Vision Cone Perception (360° intuition ring removed; strict per-frame suspicion rate lock)
       let seesPlayerInCone = false;
       if (e.state === 'patrol') {
@@ -4926,7 +5026,10 @@ export class GameEngine {
           hasLineOfSight(e.x, e.y, p.x, p.y, visionBlockers);
 
         seesPlayerInCone =
-          (this.alertStatus === 'STEALTH' || isLocalChaseMode) &&
+          (this.alertStatus === 'STEALTH' ||
+            isLocalChaseMode ||
+            (!e.returningHome && e.disengageGraceTimer <= 0)) &&
+          !(e.returningHome && e.disengageGraceTimer > 0 && blockedByFence) &&
           !isBehindEnemy &&
           dToP <= effectivePatrolVision &&
           relAngleFromEnemy <= effectiveFov * 0.5 &&
@@ -4975,6 +5078,7 @@ export class GameEngine {
           if (!e.suspicionSoundPlayed && e.suspicion >= 0.04) {
             e.suspicionSoundPlayed = true;
             soundEngine.playSuspicionCue();
+            this.triggerEnemySpeech(e, 'suspicious');
           }
 
           if (e.suspicion >= 1) {
@@ -5056,9 +5160,70 @@ export class GameEngine {
           if (e.lookAtTimer <= 0) {
             e.lookAtTarget = null;
           }
+        } else if (e.returningHome && e.waypoints.length > 0) {
+          // Smoothly return to original spawn / patrol starting point with obstacle avoidance
+          const homeWp = e.waypoints[0];
+          const dHome = dist(e.x, e.y, homeWp.x, homeWp.y);
+          if (dHome <= 14) {
+            e.returningHome = false;
+            e.waitTimer = 0.5;
+            e.waypointIndex = e.waypoints.length > 1 ? 1 : 0;
+            e.angle = rotateToward(e.angle, e.homeAngle, ENEMY_SMOOTH_TURN_SPEED * dt);
+          } else {
+            const targetA = Math.atan2(homeWp.y - e.y, homeWp.x - e.x);
+            e.angle = rotateToward(e.angle, targetA, ENEMY_SMOOTH_TURN_SPEED * dt);
+            let moveAngle = targetA;
+            const probeX = e.x + Math.cos(moveAngle) * 28;
+            const probeY = e.y + Math.sin(moveAngle) * 28;
+            if (!hasLineOfSight(e.x, e.y, probeX, probeY, solidColliders)) {
+              const leftA = moveAngle - 0.9 * e.avoidDir;
+              const rightA = moveAngle + 0.9 * e.avoidDir;
+              if (
+                hasLineOfSight(
+                  e.x,
+                  e.y,
+                  e.x + Math.cos(leftA) * 28,
+                  e.y + Math.sin(leftA) * 28,
+                  solidColliders
+                )
+              ) {
+                moveAngle = leftA;
+              } else if (
+                hasLineOfSight(
+                  e.x,
+                  e.y,
+                  e.x + Math.cos(rightA) * 28,
+                  e.y + Math.sin(rightA) * 28,
+                  solidColliders
+                )
+              ) {
+                moveAngle = rightA;
+              } else {
+                moveAngle += Math.PI * 0.5 * e.avoidDir;
+                e.stuckTimer += dt;
+                if (e.stuckTimer > 0.7) {
+                  e.avoidDir *= -1;
+                  e.stuckTimer = 0;
+                }
+              }
+            }
+            const pos: Vec2 = {
+              x: e.x + Math.cos(moveAngle) * e.speed * 0.92 * dt,
+              y: e.y + Math.sin(moveAngle) * e.speed * 0.92 * dt,
+            };
+            for (const r of solidColliders) resolveCircleRect(pos, e.radius, r);
+            e.x = clamp(pos.x, 20, this.worldWidth - 20);
+            e.y = clamp(pos.y, 20, this.worldHeight - 20);
+            e.stepTimer += dt * 7;
+          }
         } else if (e.waypoints.length <= 1) {
-          e.scanPhase += dt * 0.85;
-          e.angle = e.homeAngle + Math.sin(e.scanPhase) * 0.44;
+          const homeWp = e.waypoints[0];
+          if (homeWp && dist(e.x, e.y, homeWp.x, homeWp.y) > 16) {
+            e.returningHome = true;
+          } else {
+            e.scanPhase += dt * 0.85;
+            e.angle = e.homeAngle + Math.sin(e.scanPhase) * 0.44;
+          }
         } else {
           if (e.waitTimer > 0) {
             e.waitTimer -= dt;
@@ -5085,6 +5250,10 @@ export class GameEngine {
         }
       } else {
         // ALERT / COMBAT TACTICAL AI — differentiated by enemy class & throttled every 0.25~0.38s!
+        const alertStartX = e.x;
+        const alertStartY = e.y;
+        const alertStartDist = dToP;
+
         const alertSightRange = isLocalChaseMode
           ? p.inSorghum
             ? SORGHUM_DETECT_RANGE + 8
@@ -5095,6 +5264,7 @@ export class GameEngine {
         const canSeePlayer =
           (dToP <= alertSightRange || dToP <= 72) &&
           hasLineOfSight(e.x, e.y, p.x, p.y, visionBlockers);
+        const blockedBySolid = !hasLineOfSight(e.x, e.y, p.x, p.y, solidColliders);
 
         if (canSeePlayer) {
           e.losLostTimer = 0;
@@ -5103,19 +5273,29 @@ export class GameEngine {
           e.losLostTimer += dt;
         }
 
+        // Universal 5-second disengage & return-home timeout when target is out of sight,
+        // blocked by uncut barbed wire, OR blocked by solid cover/obstacles and unable to approach!
+        const isBlockedAndStagnant = blockedBySolid && e.stagnantTimer >= 0.45;
+        const hasClearDirectEngagement =
+          canSeePlayer && !blockedByFence && !isBlockedAndStagnant;
+        if (!hasClearDirectEngagement) {
+          e.lostTargetTimer += dt;
+        } else {
+          e.lostTargetTimer = Math.max(0, e.lostTargetTimer - dt * 2.5);
+        }
+
+        if (!this.currentLevel.startInCombat && e.lostTargetTimer >= 5.0) {
+          this.disengageEnemyToPatrol(e);
+          continue;
+        }
+
         if (isLocalChaseMode) {
           if (canSeePlayer) {
             e.chaseTimer = localChaseDur;
           } else {
             e.chaseTimer = Math.max(0, e.chaseTimer - dt);
             if (e.chaseTimer <= 0) {
-              e.state = 'patrol';
-              e.suspicion = 0;
-              e.suspicionSoundPlayed = false;
-              e.aimTimer = 0;
-              e.lastKnownPlayerPos = null;
-              e.coverTarget = null;
-              e.coverHoldTimer = 0;
+              this.disengageEnemyToPatrol(e);
               continue;
             }
           }
@@ -5474,6 +5654,21 @@ export class GameEngine {
           e.stepTimer += dt * (e.reloadRushTimer > 0 ? 13 : 9);
         }
 
+        // Measure movement progress toward player to detect barbed-wire / obstacle stagnation
+        // (counts both standstill and sideways sliding along fences when unable to close distance)
+        const movedThisStep = dist(e.x, e.y, alertStartX, alertStartY);
+        const closedDistToPlayer = alertStartDist - dist(e.x, e.y, p.x, p.y);
+        if (
+          ((blockedBySolid || blockedByFence) && closedDistToPlayer < 14 * dt) ||
+          (!canSeePlayer && movedThisStep < e.speed * 0.42 * dt)
+        ) {
+          e.stagnantTimer += dt;
+        } else if (canSeePlayer && !blockedBySolid && !blockedByFence) {
+          e.stagnantTimer = Math.max(0, e.stagnantTimer - dt * 2.5);
+        } else {
+          e.stagnantTimer = Math.max(0, e.stagnantTimer - dt * 0.6);
+        }
+
         // Role-specific combat attacks & abilities
         if (e.panicDodgeTimer > 0) {
           // Scattering away from player grenade — skip shooting briefly
@@ -5579,15 +5774,23 @@ export class GameEngine {
             e.fireCooldown = 1.65;
           }
         } else if (e.kind === 'officer') {
-          // Officer: blows whistle when player approaches -> calls nearby guards to protect him (+ accelerates reinforcements)
-          if (canSeePlayer && e.whistleCooldown <= 0 && dToP <= 340) {
+          // Officer: blows whistle when actively spotting player with clear path -> summons nearby eligible guards
+          // Never re-locks enemies that already disengaged / are returning home / are timing out!
+          if (
+            canSeePlayer &&
+            !blockedBySolid &&
+            !blockedByFence &&
+            e.lostTargetTimer < 1.5 &&
+            e.whistleCooldown <= 0 &&
+            dToP <= 340
+          ) {
             const urgentClose = dToP <= 215;
             if (urgentClose || this.currentLevel.reinforcements.gates.length > 0) {
               e.whistleCooldown = 8.5;
               e.whistleRingTimer = 0.75;
               soundEngine.playOfficerWhistle();
 
-              // Summon up to 3 nearby soldiers to shield the Officer!
+              // Summon up to 3 nearby soldiers to shield the Officer (skip disengaging/returning troops)
               const bodyguards = this.enemies
                 .filter(
                   (ally) =>
@@ -5595,6 +5798,9 @@ export class GameEngine {
                     ally.alive &&
                     ally.kind !== 'officer' &&
                     ally.kind !== 'sapper' &&
+                    !ally.returningHome &&
+                    ally.disengageGraceTimer <= 0 &&
+                    !(ally.state === 'alert' && ally.lostTargetTimer >= 2.0) &&
                     dist(e.x, e.y, ally.x, ally.y) <= 340
                 )
                 .sort((a, b) => dist(e.x, e.y, a.x, a.y) - dist(e.x, e.y, b.x, b.y))
@@ -5696,15 +5902,56 @@ export class GameEngine {
       }
     }
 
-    // Local pursuit de-escalation: if all enemies stopped chasing, return calmly to STEALTH!
-    if (isLocalChaseMode && this.alertStatus === 'ALERT') {
+    // Global alarm de-escalation: when all alive enemies have disengaged & returned to patrol,
+    // reset top HUD alert status calmly back to STEALTH (except continuous combat / extraction countdown)
+    if (
+      !this.currentLevel.startInCombat &&
+      !this.extractionCountdownActive &&
+      this.alertStatus === 'ALERT'
+    ) {
       const anyChasing = this.enemies.some((e) => e.alive && e.state === 'alert');
       if (!anyChasing) {
         this.alertStatus = 'STEALTH';
+        this.alarmFlash = 0;
+        this.pendingReinforcement = null;
+        this.reinforcementTimer = Math.max(
+          this.reinforcementTimer,
+          this.randomReinforceDelay()
+        );
+        this.syncBgmMode();
         this.spawnFloatingText(p.x, p.y - 26, '甩掉追兵，警戒解除', '#4ade80');
         this.pushHud(true);
       }
     }
+  }
+
+  private disengageEnemyToPatrol(e: Enemy): void {
+    e.state = 'patrol';
+    e.suspicion = 0.25; // Brief "?" glance before fading cleanly as enemy turns home
+    e.suspicionSoundPlayed = true;
+    e.alertPopTimer = 0;
+    e.lostTargetTimer = 0;
+    e.losLostTimer = 0;
+    e.chaseTimer = 0;
+    e.stagnantTimer = 0;
+    e.aimTimer = 0;
+    e.burstRemaining = 0;
+    e.reloadRushTimer = 0;
+    e.lastKnownPlayerPos = null;
+    e.rallyTarget = null;
+    e.investigatePos = null;
+    e.investigateScanTimer = 0;
+    e.lookAtTarget = null;
+    e.lookAtTimer = 0;
+    e.coverTarget = null;
+    e.coverHoldTimer = 0;
+    e.suppressTarget = null;
+    e.suppressTimer = 0;
+    e.guardingOfficerId = null;
+    e.guardTimer = 0;
+    e.returningHome = true;
+    e.disengageGraceTimer = 4.0;
+    e.waypointIndex = 0;
   }
 
   private throwEnemyGrenade(enemy: Enemy, tx: number, ty: number): void {
@@ -5762,6 +6009,7 @@ export class GameEngine {
     this.addShake(g.fromPlayer ? 10.5 : 8.5);
     soundEngine.playExplosion(Boolean(g.fromPlayer));
     this.notifySoundInvestigation(g.x, g.y, GRENADE_HEAR_RADIUS, 0.72);
+    this.triggerNearbyEnemyExplosionSpeech(g.x, g.y, 380);
 
     if (g.fromPlayer) {
       // Player hand grenade blasts enemy clusters cleanly without destroying friendly sandbags
@@ -6280,6 +6528,8 @@ export class GameEngine {
     this.addShake(b.chainDepth >= 2 ? 12 : 9.5);
     soundEngine.playExplosion(false);
     this.notifySoundInvestigation(b.x, b.y, GRENADE_HEAR_RADIUS, 0.75);
+    this.triggerPlayerSpeech('explosion');
+    this.triggerNearbyEnemyExplosionSpeech(b.x, b.y, 380);
     this.triggerAlarm('油桶爆炸，警报拉响！');
 
     // Damage enemies in blast radius (knocks down nearby patrols!)
@@ -6606,6 +6856,7 @@ export class GameEngine {
         e.rallyTarget = { x: bx, y: by };
       }
     }
+    this.triggerNearbyEnemyExplosionSpeech(bx, by, 400);
     this.triggerAlarm('机枪碉堡剧烈爆炸！附近日军已惊动！');
 
     this.syncObjectives();
@@ -6657,6 +6908,8 @@ export class GameEngine {
     this.createExplosionVisuals(a.x, a.y, blastRadius, true);
     this.addShake(15);
     soundEngine.playExplosion(true);
+    this.triggerPlayerSpeech('explosion');
+    this.triggerNearbyEnemyExplosionSpeech(a.x, a.y, 420);
 
     // Wipe enemies near the exploding plane
     for (const e of this.enemies) {
@@ -7201,6 +7454,139 @@ export class GameEngine {
       ft.y -= 24 * dt;
       if (ft.life <= 0) {
         this.floatingTexts.splice(i, 1);
+      }
+    }
+
+    this.updateSpeechBubbles(dt);
+  }
+
+  private pickSpeechLine(lines: readonly string[]): string {
+    return lines[Math.floor(Math.random() * lines.length)];
+  }
+
+  private spawnSpeechBubble(
+    speakerId: string,
+    faction: 'player' | 'enemy',
+    x: number,
+    y: number,
+    text: string,
+    bypassCooldown = false
+  ): void {
+    const now = this.elapsedTime;
+    if (!bypassCooldown) {
+      const until = this.speechCooldowns.get(speakerId) ?? 0;
+      if (now < until) return;
+    }
+
+    // Remove any existing bubble from the same speaker so bubbles never stack on one head
+    const existingIdx = this.speechBubbles.findIndex((b) => b.speakerId === speakerId);
+    if (existingIdx !== -1) {
+      this.speechBubbles.splice(existingIdx, 1);
+    }
+
+    // Enforce max 3 concurrent bubbles on screen to prevent visual clutter
+    if (this.speechBubbles.length >= 3) {
+      if (faction === 'player' || bypassCooldown) {
+        const enemyIdx = this.speechBubbles.findIndex((b) => b.faction === 'enemy');
+        this.speechBubbles.splice(enemyIdx !== -1 ? enemyIdx : 0, 1);
+      } else {
+        return;
+      }
+    }
+
+    const duration = 1.45 + Math.random() * 0.35; // 1.45s ~ 1.8s
+    this.speechBubbles.push({
+      id: this.nextSpeechBubbleId++,
+      speakerId,
+      faction,
+      text,
+      x,
+      y,
+      life: duration,
+      maxLife: duration,
+      floatOffset: 0,
+    });
+    this.speechCooldowns.set(speakerId, now + 2.5);
+  }
+
+  private triggerPlayerSpeech(
+    event: 'assassinate' | 'loot' | 'melee_desperate' | 'spotted' | 'explosion' | 'rescue'
+  ): void {
+    const LEXICON: Record<typeof event, readonly string[]> = {
+      assassinate: ['干掉一个', '干净利落', '静音解决'],
+      loot: ['好枪，归我了', '弹药补足'],
+      melee_desperate: ['没子弹了，砍！', '拼了！'],
+      spotted: ['暴露了，小心！', '跟他们拼了！'],
+      explosion: ['炸得好！', '痛快！'],
+      rescue: ['弟兄，撑住！'],
+    };
+    this.spawnSpeechBubble(
+      'player',
+      'player',
+      this.player.x,
+      this.player.y,
+      this.pickSpeechLine(LEXICON[event])
+    );
+  }
+
+  private triggerEnemySpeech(
+    enemy: Enemy,
+    event: 'suspicious' | 'spotted' | 'assassinated' | 'explosion',
+    bypassCooldown = false
+  ): void {
+    const LEXICON: Record<typeof event, readonly string[]> = {
+      suspicious: ['什么声音？', '谁在那边？'],
+      spotted: ['八路！', '有偷袭！', '开火！'],
+      assassinated: ['呃…！'],
+      explosion: ['着火了！', '快支援！'],
+    };
+    this.spawnSpeechBubble(
+      enemy.id,
+      'enemy',
+      enemy.x,
+      enemy.y,
+      this.pickSpeechLine(LEXICON[event]),
+      bypassCooldown
+    );
+  }
+
+  private triggerNearbyEnemyExplosionSpeech(x: number, y: number, radius: number): void {
+    let best: Enemy | null = null;
+    let bestDist = radius;
+    const now = this.elapsedTime;
+    for (const e of this.enemies) {
+      if (!e.alive) continue;
+      const until = this.speechCooldowns.get(e.id) ?? 0;
+      if (now < until) continue;
+      const d = dist(x, y, e.x, e.y);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = e;
+      }
+    }
+    if (best) {
+      this.triggerEnemySpeech(best, 'explosion');
+    }
+  }
+
+  private updateSpeechBubbles(dt: number): void {
+    for (let i = this.speechBubbles.length - 1; i >= 0; i--) {
+      const b = this.speechBubbles[i];
+      b.life -= dt;
+      if (b.life <= 0) {
+        this.speechBubbles.splice(i, 1);
+        continue;
+      }
+      b.floatOffset += 11 * dt;
+      if (b.speakerId === 'player') {
+        b.x = this.player.x;
+        b.y = this.player.y;
+      } else {
+        const speaker = this.enemies.find((e) => e.id === b.speakerId && e.alive);
+        if (speaker) {
+          b.x = speaker.x;
+          b.y = speaker.y;
+        }
       }
     }
   }

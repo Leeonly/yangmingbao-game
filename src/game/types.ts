@@ -379,6 +379,11 @@ export interface Enemy {
   // Melee stagger/interrupt timer (~0.4s) & downed-corpse weapon loot state
   staggerTimer: number;
   weaponLooted?: boolean;
+  // 5-second disengage & return-home tracking
+  lostTargetTimer: number;
+  stagnantTimer: number;
+  returningHome: boolean;
+  disengageGraceTimer: number;
 }
 
 export interface Grenade {
@@ -532,6 +537,18 @@ export interface FloatingText {
   color: string;
   life: number;
   maxLife: number;
+}
+
+export interface SpeechBubble {
+  id: number;
+  speakerId: string;
+  faction: 'player' | 'enemy';
+  text: string;
+  x: number;
+  y: number;
+  life: number;
+  maxLife: number;
+  floatOffset: number;
 }
 
 export interface LevelThemeColors {
@@ -726,6 +743,7 @@ export interface HudSnapshot {
   levelSubtitle: string;
   telegramCode: string;
   telegramSubtitle: string | null;
+  openingTipActive: boolean;
   radioLine: RadioCaption | null;
   victoryClosingLine: string;
   defeatClosingLine: string;

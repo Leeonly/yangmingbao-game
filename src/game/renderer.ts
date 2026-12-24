@@ -1644,8 +1644,9 @@ export class GameRenderer {
       this.drawWorldPrompts(ctx, engine);
     }
 
-    // 17. Floating combat callouts
+    // 17. Floating combat callouts & lightweight character overhead speech bubbles
     this.drawFloatingTexts(ctx, engine);
+    this.drawSpeechBubbles(ctx, engine);
 
     ctx.restore();
 
@@ -7339,6 +7340,76 @@ export class GameRenderer {
       ctx.fillStyle = ft.color;
       ctx.fillText(ft.text, Math.round(ft.x), Math.round(ft.y));
     }
+    ctx.restore();
+  }
+
+  private drawSpeechBubbles(ctx: CanvasRenderingContext2D, engine: GameEngine): void {
+    if (engine.speechBubbles.length === 0) return;
+
+    ctx.save();
+    ctx.font = '600 11px "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    for (const b of engine.speechBubbles) {
+      const elapsed = b.maxLife - b.life;
+      const fadeIn = Math.min(1, elapsed / 0.12);
+      const fadeOut = Math.min(1, b.life / 0.42);
+      const alpha = Math.max(0, Math.min(1, fadeIn * fadeOut));
+      if (alpha <= 0.01) continue;
+
+      const textW = ctx.measureText(b.text).width;
+      const padX = 8;
+      const boxW = Math.ceil(textW + padX * 2);
+      const boxH = 20;
+      const r = 6;
+
+      // Anchor above character head + overhead markers with subtle upward drift
+      const cx = Math.max(
+        boxW * 0.5 + 6,
+        Math.min(engine.worldWidth - boxW * 0.5 - 6, Math.round(b.x))
+      );
+      const tailTipY = Math.round(b.y - 34 - b.floatOffset);
+      const boxY = Math.max(8, tailTipY - boxH - 4);
+      const boxX = Math.round(cx - boxW * 0.5);
+
+      const isPlayer = b.faction === 'player';
+      const fillStyle = isPlayer ? 'rgba(18, 48, 34, 0.86)' : 'rgba(72, 18, 22, 0.87)';
+      const strokeStyle = isPlayer ? 'rgba(116, 204, 152, 0.68)' : 'rgba(232, 100, 88, 0.72)';
+      const textColor = isPlayer ? '#faf5e8' : '#fef08a';
+
+      ctx.globalAlpha = alpha;
+
+      // Compact rounded speech bubble box
+      ctx.beginPath();
+      ctx.moveTo(boxX + r, boxY);
+      ctx.lineTo(boxX + boxW - r, boxY);
+      ctx.quadraticCurveTo(boxX + boxW, boxY, boxX + boxW, boxY + r);
+      ctx.lineTo(boxX + boxW, boxY + boxH - r);
+      ctx.quadraticCurveTo(boxX + boxW, boxY + boxH, boxX + boxW - r, boxY + boxH);
+      // Small downward pointer triangle centered under the bubble
+      ctx.lineTo(cx + 3.5, boxY + boxH);
+      ctx.lineTo(cx, boxY + boxH + 4);
+      ctx.lineTo(cx - 3.5, boxY + boxH);
+      ctx.lineTo(boxX + r, boxY + boxH);
+      ctx.quadraticCurveTo(boxX, boxY + boxH, boxX, boxY + boxH - r);
+      ctx.lineTo(boxX, boxY + r);
+      ctx.quadraticCurveTo(boxX, boxY, boxX + r, boxY);
+      ctx.closePath();
+
+      ctx.fillStyle = fillStyle;
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = strokeStyle;
+      ctx.stroke();
+
+      // Subtle text shadow + crisp dialogue text
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.fillText(b.text, cx, boxY + boxH * 0.5 + 1);
+      ctx.fillStyle = textColor;
+      ctx.fillText(b.text, cx, boxY + boxH * 0.5);
+    }
+
     ctx.restore();
   }
 
