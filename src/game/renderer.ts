@@ -29,6 +29,109 @@ function hash2d(x: number, y: number): number {
   return n - Math.floor(n);
 }
 
+/** Shared path helper for crisp rounded 2.5D top-down shapes without allocations. */
+function roundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const rad = Math.min(r, Math.abs(w) * 0.5, Math.abs(h) * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function fillRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  roundedRectPath(ctx, x, y, w, h, r);
+  ctx.fill();
+}
+
+function strokeRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  roundedRectPath(ctx, x, y, w, h, r);
+  ctx.stroke();
+}
+
+/**
+ * Global top-left moonlit light source -> unified soft bottom-right grounding shadow.
+ * Drawn in WORLD space (unrotated) so every soldier & prop shares identical shadow direction.
+ */
+function drawGroundShadowEllipse(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  offsetX = 4,
+  offsetY = 5,
+  alpha = 0.34
+): void {
+  // Soft outer penumbra
+  ctx.fillStyle = `rgba(10, 16, 28, ${(alpha * 0.55).toFixed(3)})`;
+  ctx.beginPath();
+  ctx.ellipse(cx + offsetX, cy + offsetY, rx * 1.12, ry * 1.12, 0.18, 0, Math.PI * 2);
+  ctx.fill();
+  // Tighter dark contact core grounding the feet/base
+  ctx.fillStyle = `rgba(8, 13, 24, ${alpha.toFixed(3)})`;
+  ctx.beginPath();
+  ctx.ellipse(cx + offsetX * 0.55, cy + offsetY * 0.55, rx * 0.88, ry * 0.86, 0.14, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/**
+ * Oblique 2.5D cast shadow extending bottom-right from rectangular buildings, bunkers, crates, & sandbags.
+ */
+function drawCastRectShadow(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  dx = 6,
+  dy = 7,
+  alpha = 0.32
+): void {
+  ctx.fillStyle = `rgba(9, 14, 24, ${(alpha * 0.65).toFixed(3)})`;
+  ctx.beginPath();
+  ctx.moveTo(x + w, y);
+  ctx.lineTo(x + w + dx, y + dy);
+  ctx.lineTo(x + w + dx, y + h + dy);
+  ctx.lineTo(x + dx, y + h + dy);
+  ctx.lineTo(x, y + h);
+  ctx.lineTo(x + w, y + h);
+  ctx.closePath();
+  ctx.fill();
+
+  // Tighter ambient occlusion rim right under the south & east base edges
+  ctx.fillStyle = `rgba(8, 12, 22, ${alpha.toFixed(3)})`;
+  ctx.fillRect(x + 2, y + h, w, Math.max(2, dy * 0.45));
+  ctx.fillRect(x + w, y + 2, Math.max(2, dx * 0.45), h + Math.max(1, dy * 0.35));
+}
+
 export class GameRenderer {
   private terrainCache: HTMLCanvasElement | null = null;
   private cachedLevelId: number | null = null;
@@ -44,10 +147,11 @@ export class GameRenderer {
     off.width = w;
     off.height = h;
     const ctx = off.getContext('2d')!;
-    ctx.imageSmoothingEnabled = false;
+    ctx.imageSmoothingEnabled = true;
 
     if (level.terrainStyle === 'sorghum_road') {
       this.paintSorghumRoadTerrain(ctx, level);
+      this.paintGroundWeatheringPass(ctx, level);
       this.terrainCache = off;
       this.cachedLevelId = level.id;
       return off;
@@ -55,6 +159,7 @@ export class GameRenderer {
 
     if (level.terrainStyle === 'river_crossing') {
       this.paintRiverCrossingTerrain(ctx, level);
+      this.paintGroundWeatheringPass(ctx, level);
       this.terrainCache = off;
       this.cachedLevelId = level.id;
       return off;
@@ -62,6 +167,7 @@ export class GameRenderer {
 
     if (level.terrainStyle === 'wire_trench') {
       this.paintWireTrenchTerrain(ctx, level);
+      this.paintGroundWeatheringPass(ctx, level);
       this.terrainCache = off;
       this.cachedLevelId = level.id;
       return off;
@@ -69,6 +175,7 @@ export class GameRenderer {
 
     if (level.terrainStyle === 'roadblock_defense') {
       this.paintRoadblockDefenseTerrain(ctx, level);
+      this.paintGroundWeatheringPass(ctx, level);
       this.terrainCache = off;
       this.cachedLevelId = level.id;
       return off;
@@ -76,6 +183,7 @@ export class GameRenderer {
 
     if (level.terrainStyle === 'fire_breakout') {
       this.paintFireBreakoutTerrain(ctx, level);
+      this.paintGroundWeatheringPass(ctx, level);
       this.terrainCache = off;
       this.cachedLevelId = level.id;
       return off;
@@ -83,6 +191,7 @@ export class GameRenderer {
 
     if (level.terrainStyle === 'endless_last_stand') {
       this.paintEndlessLastStandTerrain(ctx, level);
+      this.paintGroundWeatheringPass(ctx, level);
       this.terrainCache = off;
       this.cachedLevelId = level.id;
       return off;
@@ -302,9 +411,152 @@ export class GameRenderer {
       }
     }
 
+    this.paintGroundWeatheringPass(ctx, level);
     this.terrainCache = off;
     this.cachedLevelId = level.id;
     return off;
+  }
+
+  /**
+   * Baked once into the offscreen terrain cache (zero per-frame cost):
+   * Adds tactile ground micro-grain, tire rut streaks, runway paint scuffs, concrete hairline cracks,
+   * and scattered subtle shell pockmarks / oil smudges so large surfaces never look flat.
+   */
+  private paintGroundWeatheringPass(ctx: CanvasRenderingContext2D, level: LevelConfig): void {
+    const w = level.mapSize.width;
+    const h = level.mapSize.height;
+    const seed = level.id * 37.3;
+    const waterZones = level.waterZones ?? [];
+    const inWater = (x: number, y: number) =>
+      waterZones.some((wz) => x >= wz.x - 4 && x <= wz.x + wz.w + 4 && y >= wz.y - 4 && y <= wz.y + wz.h + 4);
+
+    ctx.save();
+
+    // 1. Organic fine surface grain & micro-grit speckles across soil / tarmac / grass
+    const grainCount = Math.floor((w * h) / 720);
+    for (let i = 0; i < grainCount; i++) {
+      const gx = hash2d(i * 3.17 + seed, 11.3) * w;
+      const gy = hash2d(23.7, i * 4.91 + seed) * h;
+      if (inWater(gx, gy)) continue;
+      const tone = hash2d(gx * 0.13, gy * 0.17);
+      ctx.fillStyle =
+        tone < 0.45
+          ? 'rgba(15, 23, 35, 0.13)'
+          : tone < 0.8
+            ? 'rgba(241, 245, 249, 0.08)'
+            : 'rgba(180, 155, 112, 0.11)';
+      const sz = tone > 0.72 ? 2.2 : 1.5;
+      ctx.fillRect(gx, gy, sz, sz);
+    }
+
+    // 2. Subtle organic dirt patches & moisture/scuff mottling
+    const patchCount = 26;
+    for (let i = 0; i < patchCount; i++) {
+      const px = 40 + hash2d(i * 8.1 + seed, 41.2) * (w - 80);
+      const py = 40 + hash2d(59.4, i * 6.7 + seed) * (h - 80);
+      if (inWater(px, py)) continue;
+      const rx = 24 + hash2d(i * 2.3, seed) * 52;
+      const ry = 14 + hash2d(seed, i * 5.1) * 32;
+      const rot = (hash2d(i, i * 1.9 + seed) - 0.5) * 1.6;
+      ctx.fillStyle =
+        i % 2 === 0 ? 'rgba(15, 23, 32, 0.065)' : 'rgba(226, 214, 188, 0.055)';
+      ctx.beginPath();
+      ctx.ellipse(px, py, rx, ry, rot, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 3. Airfield runway weathering: hairline concrete cracks, rubber skid marks, & worn white paint scuffs
+    if (!level.terrainStyle || level.terrainStyle === 'airfield') {
+      const runwayY = 472;
+      const runwayH = 114;
+
+      // Dark tire touchdown skid streaks near east & west runway thresholds
+      ctx.fillStyle = 'rgba(20, 26, 36, 0.18)';
+      for (let i = 0; i < 16; i++) {
+        const sx = 128 + hash2d(i * 7.1, 3.3) * 170;
+        const sy = runwayY + 20 + hash2d(9.2, i * 4.5) * (runwayH - 40);
+        ctx.fillRect(sx, sy, 28 + (i % 4) * 12, 2.5);
+        ctx.fillRect(w - sx - 40, sy, 24 + (i % 3) * 14, 2.5);
+      }
+
+      // Worn scuffs chipping over the white dashed centerline
+      ctx.fillStyle = 'rgba(90, 98, 108, 0.42)';
+      for (let x = 148; x < w - 148; x += 52) {
+        if (hash2d(x, 77.7) > 0.4) {
+          ctx.fillRect(x + 6 + Math.floor(hash2d(x, 12.1) * 12), runwayY + runwayH / 2 - 2, 5, 4);
+        }
+      }
+
+      // Fine hairline concrete cracks across runway slabs
+      ctx.strokeStyle = 'rgba(30, 41, 59, 0.28)';
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 14; i++) {
+        const cx = 100 + hash2d(i * 11.3, 19.7) * (w - 200);
+        const cy = runwayY + 10 + hash2d(27.9, i * 8.3) * (runwayH - 20);
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + 12, cy + (i % 2 === 0 ? 7 : -6));
+        ctx.lineTo(cx + 22, cy + (i % 2 === 0 ? 4 : -10));
+        ctx.stroke();
+      }
+    }
+
+    // 4. Curved faded vehicle wheel track ribbons along battlefield soil/approaches
+    ctx.strokeStyle = 'rgba(36, 32, 26, 0.14)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([14, 6]);
+    const trackCount = level.terrainStyle === 'river_crossing' ? 1 : 2;
+    for (let t = 0; t < trackCount; t++) {
+      const ty = h * (0.22 + t * 0.56);
+      if (inWater(w * 0.5, ty)) continue;
+      ctx.beginPath();
+      ctx.moveTo(28, ty);
+      ctx.bezierCurveTo(w * 0.32, ty - 26, w * 0.66, ty + 28, w - 28, ty - 8);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(28, ty + 14);
+      ctx.bezierCurveTo(w * 0.32, ty - 12, w * 0.66, ty + 42, w - 28, ty + 6);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // 5. Scattered historical battle craters & faint scorch pockmarks (non-blocking atmospheric depth)
+    const craterCount =
+      level.terrainStyle === 'fire_breakout' || level.terrainStyle === 'endless_last_stand'
+        ? 14
+        : level.terrainStyle === 'roadblock_defense' || level.terrainStyle === 'wire_trench'
+          ? 8
+          : 5;
+    for (let i = 0; i < craterCount; i++) {
+      const cx = 70 + hash2d(i * 13.7 + seed, 88.1) * (w - 140);
+      const cy = 70 + hash2d(91.3, i * 9.1 + seed) * (h - 140);
+      if (inWater(cx, cy)) continue;
+      const r = 8 + hash2d(i * 4.3, seed + 5.1) * 11;
+
+      // Soft outer blast soot halo
+      const g = ctx.createRadialGradient(cx, cy, r * 0.15, cx, cy, r * 1.45);
+      g.addColorStop(0, 'rgba(18, 16, 14, 0.32)');
+      g.addColorStop(0.6, 'rgba(30, 26, 22, 0.16)');
+      g.addColorStop(1, 'rgba(30, 26, 22, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.45, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crater inner shadow (top-left shaded rim because crater is recessed!)
+      ctx.fillStyle = 'rgba(15, 20, 26, 0.36)';
+      ctx.beginPath();
+      ctx.ellipse(cx - 1, cy - 1, r * 0.68, r * 0.56, 0.15, 0, Math.PI * 2);
+      ctx.fill();
+      // Subtle moonlit bottom-right inner rim catch-light
+      ctx.strokeStyle = 'rgba(203, 213, 225, 0.16)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.65, 0.15, Math.PI * 0.85);
+      ctx.stroke();
+    }
+
+    ctx.restore();
   }
 
   private paintSorghumRoadTerrain(ctx: CanvasRenderingContext2D, level: LevelConfig): void {
@@ -351,7 +603,7 @@ export class GameRenderer {
     ctx.fillStyle = '#6f796c';
     ctx.fillRect(0, 104, w, 14);
 
-    // 3 distant parked Japanese aircraft silhouettes beyond the northern wire (visual recon targets!)
+    // 3 distant parked Japanese aircraft beyond the northern wire (2.5D visual recon targets!)
     const distantPlanes = [
       { x: 316, y: 54 },
       { x: 846, y: 52 },
@@ -360,24 +612,53 @@ export class GameRenderer {
     for (const dp of distantPlanes) {
       ctx.save();
       ctx.translate(dp.x, dp.y);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
-      ctx.fillRect(-38, 4, 76, 12);
-      // Wings
+      // Ground shadow offset bottom-right
+      ctx.fillStyle = 'rgba(10, 16, 28, 0.28)';
+      ctx.beginPath();
+      ctx.ellipse(4, 6, 38, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(3, 6, 12, 33, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Tapered wings
       ctx.fillStyle = '#cbd5e1';
-      ctx.fillRect(-11, -34, 22, 68);
-      ctx.fillStyle = '#e2e8f0';
-      ctx.fillRect(4, -32, 5, 64);
-      // Tail & fuselage
+      ctx.beginPath();
+      ctx.moveTo(10, -8);
+      ctx.lineTo(6, -34);
+      ctx.lineTo(-7, -34);
+      ctx.lineTo(-12, -8);
+      ctx.lineTo(-12, 8);
+      ctx.lineTo(-7, 34);
+      ctx.lineTo(6, 34);
+      ctx.lineTo(10, 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      // Tail stabilizer
       ctx.fillStyle = '#cbd5e1';
-      ctx.fillRect(-38, -7, 76, 14);
-      ctx.fillRect(-36, -14, 11, 28);
+      fillRoundedRect(ctx, -37, -14, 11, 28, 3);
+      ctx.stroke();
+      // Cylindrical fuselage gradient
+      const fg = ctx.createLinearGradient(0, -8, 0, 8);
+      fg.addColorStop(0, '#f1f5f9');
+      fg.addColorStop(0.5, '#cbd5e1');
+      fg.addColorStop(1, '#64748b');
+      ctx.fillStyle = fg;
+      fillRoundedRect(ctx, -38, -7, 76, 14, 6);
+      ctx.strokeStyle = '#334155';
+      ctx.stroke();
+      // Cockpit glass & highlight
       ctx.fillStyle = '#1e3a5f';
-      ctx.fillRect(2, -4, 14, 8);
+      fillRoundedRect(ctx, 2, -4, 14, 8, 3);
+      ctx.fillStyle = '#bae6fd';
+      ctx.fillRect(5, -2.5, 7, 2);
       // Red roundels
       ctx.fillStyle = '#dc2626';
       ctx.beginPath();
-      ctx.arc(-1, -21, 6, 0, Math.PI * 2);
-      ctx.arc(-1, 21, 6, 0, Math.PI * 2);
+      ctx.arc(-1, -21, 5.5, 0, Math.PI * 2);
+      ctx.arc(-1, 21, 5.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
@@ -1170,7 +1451,7 @@ export class GameRenderer {
     const scaleX = ctx.canvas.width / Math.max(1, engine.viewWidth);
     const scaleY = ctx.canvas.height / Math.max(1, engine.viewHeight);
     ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
-    ctx.imageSmoothingEnabled = false;
+    ctx.imageSmoothingEnabled = true;
 
     ctx.save();
 
@@ -2454,68 +2735,232 @@ export class GameRenderer {
       ctx.stroke();
     }
 
-    // Render ally sprite rotated toward movement direction
+    // Unified world-space bottom-right grounding shadow (drawn unrotated before sprite!)
+    if (!inWater) {
+      drawGroundShadowEllipse(
+        ctx,
+        x,
+        y,
+        a.kneeling ? 13.5 : 10.5,
+        a.kneeling ? 9.5 : 7.8,
+        a.kneeling ? 3 : 4,
+        a.kneeling ? 4 : 5,
+        a.kneeling ? 0.36 : 0.32
+      );
+    }
+
+    // Render layered 2.5D wounded comrade sprite
     ctx.save();
     ctx.translate(x, y);
-    ctx.rotate(a.angle);
-    const scale = a.kneeling ? 0.8 : a.crouching ? 0.88 : 1.0;
-    ctx.scale(scale, scale);
+    if (a.kneeling) {
+      // Side-lying wounded posture with gentle breathing heave & pulsing white bandage distress shimmer
+      const breath = 1 + Math.sin(engine.time * 3.5) * 0.055;
+      ctx.rotate(a.angle + 0.52);
+      ctx.scale(0.94, 0.94 * breath);
 
-    // Contact shadow
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.28)';
-    ctx.beginPath();
-    ctx.ellipse(0, 4, 10, 7, 0, 0, Math.PI * 2);
-    ctx.fill();
+      const hit = a.hitFlash > 0;
+      // Curled bent legs & dark leather boots (one heavily bandaged)
+      if (!inWater) {
+        ctx.fillStyle = '#18212f';
+        ctx.beginPath();
+        ctx.ellipse(-11, -3.5, 4.2, 2.5, -0.35, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f8fafc';
+        ctx.beginPath();
+        ctx.ellipse(-10, 3.8, 4.6, 2.8, 0.28, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#dc2626';
+        ctx.beginPath();
+        ctx.arc(-9.5, 3.8, 1.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
 
-    // Uneven limping footsteps + white leg bandage
-    if (!inWater) {
-      const limp = a.kneeling ? 0 : Math.sin(a.stepTimer) * 2.2;
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(-4 + limp, -8, 5, 4);
-      // Bandaged wounded right leg (white gauze with red dot)
-      ctx.fillStyle = '#f8fafc';
-      ctx.fillRect(-3 - limp * 0.4, 4, 6, 4);
-      ctx.fillStyle = '#dc2626';
-      ctx.fillRect(-1 - limp * 0.4, 5, 2, 2);
-    }
+      // Curled Eighth Route Army teal-blue cotton tunic torso on ground
+      ctx.fillStyle = hit ? '#ffffff' : '#2a82ab';
+      fillRoundedRect(ctx, -9, -7.5, 16, 15, 5.5);
+      if (!hit) {
+        ctx.fillStyle = '#6ec6ea';
+        ctx.beginPath();
+        ctx.ellipse(-1.5, -3.5, 5.5, 3.2, -0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#154d69';
+        fillRoundedRect(ctx, -8.5, 2.5, 14.5, 4.5, 2.5);
+        ctx.strokeStyle = '#0c2336';
+        ctx.lineWidth = 1.2;
+        strokeRoundedRect(ctx, -9, -7.5, 16, 15, 5.5);
 
-    // Wounded Eighth Route comrade uniform (warm teal-blue #38bdf8 / #0284c7, distinguishable from player #60a5fa)
-    ctx.fillStyle = a.hitFlash > 0 ? '#ffffff' : '#38bdf8';
-    ctx.fillRect(-7, -9, 12, 18);
-    if (a.hitFlash <= 0) {
-      ctx.strokeStyle = '#0c4a6e';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(-7, -9, 12, 18);
-      // White shoulder cross-bandage & field satchel
-      ctx.fillStyle = '#e0f2fe';
-      ctx.fillRect(-4, -7, 5, 14);
-      ctx.fillStyle = '#f8fafc';
-      ctx.fillRect(-3, -6, 3, 12);
-      ctx.fillStyle = '#ef4444';
-      ctx.fillRect(-2, -1, 2, 2);
-    }
+        // Pulsing white distress chest/shoulder bandage
+        const bandageGlow = 0.72 + pulse * 0.28;
+        ctx.fillStyle = `rgba(255, 255, 255, ${bandageGlow.toFixed(3)})`;
+        fillRoundedRect(ctx, -4, -6.8, 6.2, 13.6, 2.2);
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.arc(-0.8, 0.5, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
 
-    // Small defensive pistol held close
-    ctx.fillStyle = '#334155';
-    ctx.fillRect(4, 2, 8, 3);
-    if (a.muzzleFlash > 0) {
-      ctx.fillStyle = '#fef08a';
+      // One arm braced forward, other clutching wounded chest
+      ctx.fillStyle = hit ? '#ffffff' : '#3594bf';
+      fillRoundedRect(ctx, 2, -9.5, 6.5, 4.2, 2);
+      fillRoundedRect(ctx, 0, 4.2, 7.5, 4.2, 2);
+      if (!hit) {
+        ctx.fillStyle = '#e5bc9c';
+        ctx.beginPath();
+        ctx.arc(8.2, -7.3, 2, 0, Math.PI * 2);
+        ctx.arc(7.5, 6.2, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Tilted head with Eighth Route octagonal cap & white head bandage
+      ctx.fillStyle = hit ? '#ffffff' : '#1f7099';
       ctx.beginPath();
-      ctx.arc(14, 3.5, 4.5, 0, Math.PI * 2);
+      ctx.arc(6.5, -1, 5.8, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(12, 2.5, 4, 2);
-    }
+      if (!hit) {
+        ctx.strokeStyle = '#0c2336';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+        ctx.fillStyle = '#f8fafc';
+        fillRoundedRect(ctx, 3.2, -5.2, 4.4, 8.4, 1.8);
+        ctx.fillStyle = '#0f172a';
+        ctx.beginPath();
+        ctx.ellipse(10.8, -1, 2.2, 3.8, 0, -Math.PI * 0.5, Math.PI * 0.5);
+        ctx.fill();
+      }
+    } else {
+      // Standing / limping / crouching 2.5D layered comrade
+      const limp = Math.sin(a.stepTimer) * 2.5;
+      const sway = Math.sin(a.stepTimer) * 0.045;
+      ctx.rotate(a.angle + sway);
+      const scale = a.crouching ? 0.88 : 1.0;
+      ctx.scale(scale, scale);
 
-    // Peaked cap with subtle head-wrap bandage stripe
-    ctx.fillStyle = '#0ea5e9';
-    ctx.beginPath();
-    ctx.arc(1, 0, 6, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(-2, -4, 4, 8);
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(4, -3, 3, 6);
+      const hit = a.hitFlash > 0;
+      const recoil = a.muzzleFlash > 0 ? 2.2 : 0;
+
+      // Alternating limping dark leather boot + bandaged right leg
+      if (!inWater) {
+        ctx.fillStyle = '#141d2b';
+        ctx.beginPath();
+        ctx.ellipse(-3.5 + limp, -6.8, 4.0, 2.3, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#334155';
+        ctx.beginPath();
+        ctx.ellipse(-2.0 + limp, -7.1, 1.8, 1.0, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Bandaged wounded right boot/calf
+        ctx.fillStyle = '#f8fafc';
+        ctx.beginPath();
+        ctx.ellipse(-2.8 - limp * 0.45, 6.8, 4.3, 2.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#dc2626';
+        ctx.beginPath();
+        ctx.arc(-2.2 - limp * 0.45, 6.8, 1.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Rear canvas field satchel
+      ctx.fillStyle = hit ? '#ffffff' : '#6b5336';
+      fillRoundedRect(ctx, -10.2, -5.5, 4.5, 11, 2);
+      if (!hit) {
+        ctx.strokeStyle = '#1f160c';
+        ctx.lineWidth = 0.9;
+        strokeRoundedRect(ctx, -10.2, -5.5, 4.5, 11, 2);
+      }
+
+      // Rounded 2.5D padded shoulders & torso (Eighth Route Army teal-blue uniform)
+      ctx.fillStyle = hit ? '#ffffff' : '#2d8bb8';
+      fillRoundedRect(ctx, -7, -9.8, 12.8, 19.6, 5.2);
+      if (!hit) {
+        // Top-left moonlit shoulder highlight
+        ctx.fillStyle = '#7cd1f5';
+        ctx.beginPath();
+        ctx.ellipse(-1.2, -4.8, 4.2, 4.5, -0.15, 0, Math.PI * 2);
+        ctx.fill();
+        // Bottom-right shaded side
+        ctx.fillStyle = '#164d6b';
+        fillRoundedRect(ctx, -6.5, 3.2, 11.8, 6.2, 3);
+        ctx.strokeStyle = '#0c2336';
+        ctx.lineWidth = 1.15;
+        strokeRoundedRect(ctx, -7, -9.8, 12.8, 19.6, 5.2);
+
+        // Leather cross-strap & white shoulder gauze bandage with crimson spot
+        ctx.strokeStyle = '#5c3c22';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-4, -8);
+        ctx.lineTo(3, 8);
+        ctx.stroke();
+
+        ctx.fillStyle = '#f8fafc';
+        fillRoundedRect(ctx, -3.6, -7.8, 4.6, 13.5, 1.8);
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.arc(-1.2, -1.2, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Left arm bracing wounded ribs, right arm extending pistol
+      ctx.fillStyle = hit ? '#ffffff' : '#3596c4';
+      fillRoundedRect(ctx, 1, -10.2, 6.5, 4.2, 2);
+      fillRoundedRect(ctx, 1.5 - recoil * 0.5, 5.2, 8.2, 4.0, 2);
+      if (!hit) {
+        ctx.strokeStyle = '#0c2336';
+        ctx.lineWidth = 0.9;
+        strokeRoundedRect(ctx, 1, -10.2, 6.5, 4.2, 2);
+        strokeRoundedRect(ctx, 1.5 - recoil * 0.5, 5.2, 8.2, 4.0, 2);
+        // Hands
+        ctx.fillStyle = '#e6be9e';
+        ctx.beginPath();
+        ctx.arc(7.2, -7.8, 1.9, 0, Math.PI * 2);
+        ctx.arc(9.4 - recoil * 0.5, 6.8, 2.0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Defensive pistol with metallic slide
+      ctx.fillStyle = hit ? '#ffffff' : '#1e293b';
+      fillRoundedRect(ctx, 7.2 - recoil, 4.6, 8.5, 2.8, 1);
+      if (!hit) {
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillRect(10.5 - recoil, 5.0, 4.2, 1.1);
+      }
+      if (a.muzzleFlash > 0) {
+        ctx.fillStyle = '#fef08a';
+        ctx.beginPath();
+        ctx.arc(17.5 - recoil, 6.0, 4.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(16.2 - recoil, 6.0, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Forward-offset head with Eighth Route octagonal cap & white head bandage
+      ctx.fillStyle = hit ? '#ffffff' : '#1c78a8';
+      ctx.beginPath();
+      ctx.arc(1.2, 0, 6.1, 0, Math.PI * 2);
+      ctx.fill();
+      if (!hit) {
+        ctx.fillStyle = '#7dd3fc';
+        ctx.beginPath();
+        ctx.arc(-0.3, -1.6, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        // White gauze head wrap
+        ctx.fillStyle = '#f8fafc';
+        fillRoundedRect(ctx, -2.0, -4.6, 3.8, 9.2, 1.6);
+        ctx.strokeStyle = '#0c2336';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.arc(1.2, 0, 6.1, 0, Math.PI * 2);
+        ctx.stroke();
+        // Dark curved cap visor
+        ctx.fillStyle = '#0f172a';
+        ctx.beginPath();
+        ctx.ellipse(6.2, 0, 2.4, 4.2, 0, -Math.PI * 0.5, Math.PI * 0.5);
+        ctx.fill();
+      }
+    }
 
     ctx.restore();
 
@@ -3514,37 +3959,58 @@ export class GameRenderer {
 
     ctx.save();
     if (bk.state === 'destroyed') {
-      // Blasted smoking wood-and-stone ruins
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.42)';
+      // Scorched radial blast crater beneath blasted bunker
+      const scGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, Math.max(bk.w, bk.h) * 0.78);
+      scGrad.addColorStop(0, 'rgba(10, 12, 18, 0.72)');
+      scGrad.addColorStop(0.65, 'rgba(20, 22, 28, 0.36)');
+      scGrad.addColorStop(1, 'rgba(20, 22, 28, 0)');
+      ctx.fillStyle = scGrad;
       ctx.beginPath();
-      ctx.ellipse(cx, cy, bk.w * 0.62, bk.h * 0.64, 0, 0, Math.PI * 2);
+      ctx.arc(cx, cy, Math.max(bk.w, bk.h) * 0.78, 0, Math.PI * 2);
       ctx.fill();
 
-      // Charred masonry foundation rubble
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(bk.x + 2, bk.y + 4, 22, 16);
-      ctx.fillRect(bk.x + bk.w - 24, bk.y + 8, 20, 18);
-      ctx.fillRect(bk.x + 14, bk.y + bk.h - 16, 26, 12);
+      // Shattered concrete masonry slabs with top-left catch-light & bottom-right shadow
+      const slabs = [
+        { x: bk.x + 2, y: bk.y + 4, w: 22, h: 16 },
+        { x: bk.x + bk.w - 24, y: bk.y + 8, w: 20, h: 18 },
+        { x: bk.x + 14, y: bk.y + bk.h - 16, w: 26, h: 12 },
+      ];
+      for (const s of slabs) {
+        drawCastRectShadow(ctx, s.x, s.y, s.w, s.h, 3, 4, 0.34);
+        ctx.fillStyle = '#3f4b5c';
+        fillRoundedRect(ctx, s.x, s.y, s.w, s.h, 2);
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(s.x + 1, s.y + 1, s.w - 4, 3);
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 1;
+        strokeRoundedRect(ctx, s.x, s.y, s.w, s.h, 2);
+      }
+
       // Splintered burnt roof timbers
-      ctx.fillStyle = '#451a03';
-      ctx.fillRect(bk.x + 8, bk.y + 14, 42, 5);
-      ctx.fillRect(bk.x + 16, bk.y + 24, 34, 4);
-      // Broken stone fragments
-      ctx.fillStyle = '#64748b';
-      ctx.fillRect(bk.x + 6, bk.y + 8, 8, 6);
-      ctx.fillRect(bk.x + bk.w - 18, bk.y + 12, 9, 6);
-      ctx.fillRect(bk.x + 26, bk.y + bk.h - 14, 10, 5);
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(-0.18);
+      ctx.fillStyle = '#3d1c08';
+      fillRoundedRect(ctx, -22, -6, 44, 5, 1.5);
+      ctx.rotate(0.42);
+      ctx.fillStyle = '#4f240a';
+      fillRoundedRect(ctx, -18, 3, 36, 4.5, 1.5);
+      ctx.restore();
 
       // Flickering ember core
-      const flick = Math.sin(time * 15 + bk.x) > 0;
-      ctx.fillStyle = flick ? '#f97316' : '#ef4444';
-      ctx.fillRect(cx - 7, cy - 4, 12, 8);
-      ctx.fillStyle = '#fde047';
-      ctx.fillRect(cx - 4, cy - 2, 6, 4);
+      const flick = 0.5 + 0.5 * Math.sin(time * 15 + bk.x);
+      ctx.fillStyle = `rgba(249, 115, 22, ${(0.75 + flick * 0.25).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.ellipse(cx - 1, cy, 8 + flick * 2, 5.5 + flick, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.ellipse(cx - 1, cy, 4, 2.8, 0, 0, Math.PI * 2);
+      ctx.fill();
 
       ctx.font = 'bold 10px "Noto Sans SC", monospace';
       ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
       ctx.fillRect(cx - 24, bk.y + bk.h + 4, 48, 13);
       ctx.fillStyle = '#94a3b8';
       ctx.fillText('已摧毁', cx, bk.y + bk.h + 14);
@@ -3552,74 +4018,124 @@ export class GameRenderer {
       return;
     }
 
-    // Contact shadow under pillbox
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.34)';
-    ctx.fillRect(bk.x + 3, bk.y + 4, bk.w, bk.h);
+    // 1. Deep oblique bottom-right cast shadow grounding the 2.5D pillbox
+    drawCastRectShadow(ctx, bk.x, bk.y, bk.w, bk.h, 8, 9, 0.38);
 
-    // Outer sandbag & masonry stone bunker walls
-    ctx.fillStyle = '#64748b';
-    ctx.fillRect(bk.x, bk.y, bk.w, bk.h);
-    // Stone masonry block joints
+    // 2. Visible 2.5D extruded concrete/masonry outer walls (south & east wall thickness!)
+    const wallH = 10;
+    const roofH = Math.max(16, bk.h - wallH);
+    const roofW = bk.w - 4;
+
+    // Shaded eastern concrete side face
+    ctx.fillStyle = '#3b4654';
+    ctx.fillRect(bk.x + bk.w - 6, bk.y + 3, 6, bk.h - 3);
+    // Visible southern front concrete wall (faces player / river)
+    const wallGrad = ctx.createLinearGradient(0, bk.y + roofH - 2, 0, bk.y + bk.h);
+    wallGrad.addColorStop(0, '#556272');
+    wallGrad.addColorStop(1, '#3b4554');
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(bk.x, bk.y + roofH - 2, bk.w, wallH + 2);
+    // Concrete block vertical joints on south wall
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.42)';
+    for (let jx = bk.x + 12; jx < bk.x + bk.w - 6; jx += 14) {
+      ctx.fillRect(jx, bk.y + roofH, 1.5, wallH);
+    }
+
+    // Stacked rounded sandbag collar protecting the south bunker skirt (leaving center firing slit clear)
+    for (let sx = bk.x + 2; sx < bk.x + bk.w - 8; sx += 11) {
+      if (sx > cx - 15 && sx < cx + 7) continue;
+      ctx.fillStyle = '#8b754c';
+      fillRoundedRect(ctx, sx, bk.y + bk.h - 7, 10, 6.5, 2.5);
+      ctx.fillStyle = '#cbb68a';
+      fillRoundedRect(ctx, sx + 1.5, bk.y + bk.h - 6.2, 6.5, 2.3, 1);
+      ctx.strokeStyle = '#473a24';
+      ctx.lineWidth = 0.8;
+      strokeRoundedRect(ctx, sx, bk.y + bk.h - 7, 10, 6.5, 2.5);
+    }
+
+    // 3. Recessed pitch-black firing embrasure slit (射击孔黑洞) with concrete bevel frame
+    ctx.fillStyle = '#27303d';
+    fillRoundedRect(ctx, cx - 16, bk.y + bk.h - 11.5, 32, 9, 2);
+    ctx.fillStyle = '#04060a';
+    fillRoundedRect(ctx, cx - 13.5, bk.y + bk.h - 9.8, 27, 6.2, 1.5);
+    // Subtle moonlit lower sill catch-light under firing slit
     ctx.fillStyle = '#94a3b8';
-    ctx.fillRect(bk.x + 2, bk.y + 2, bk.w - 4, 5);
-    ctx.fillRect(bk.x + 2, bk.y + bk.h - 7, bk.w - 4, 5);
-    ctx.fillRect(bk.x + 2, bk.y + 2, 5, bk.h - 4);
-    ctx.fillRect(bk.x + bk.w - 7, bk.y + 2, 5, bk.h - 4);
+    ctx.fillRect(cx - 13, bk.y + bk.h - 3.6, 26, 1.1);
 
-    // Warm sandbag collar framing the front south wall
-    ctx.fillStyle = '#b39b6e';
-    for (let sx = bk.x + 4; sx < bk.x + bk.w - 10; sx += 14) {
-      ctx.fillRect(sx, bk.y + bk.h - 8, 12, 7);
-      ctx.fillStyle = '#cab48a';
-      ctx.fillRect(sx + 2, bk.y + bk.h - 7, 8, 2);
-      ctx.fillStyle = '#b39b6e';
-    }
+    // 4. Overhanging heavy 2.5D concrete-and-log roof slab with eave shadow
+    ctx.fillStyle = 'rgba(8, 12, 20, 0.48)';
+    ctx.fillRect(bk.x + 1, bk.y + roofH - 1, bk.w - 1, 3.5);
 
-    // Heavy timber log roof (木石掩体顶棚)
-    ctx.fillStyle = '#6b4626';
-    ctx.fillRect(bk.x + 6, bk.y + 6, bk.w - 12, bk.h - 14);
-    ctx.fillStyle = '#855831';
-    for (let ly = bk.y + 8; ly < bk.y + bk.h - 10; ly += 6) {
-      ctx.fillRect(bk.x + 7, ly, bk.w - 14, 4);
+    const roofGrad = ctx.createLinearGradient(bk.x, bk.y, bk.x + bk.w, bk.y + roofH);
+    roofGrad.addColorStop(0, '#8593a3');
+    roofGrad.addColorStop(0.55, '#647282');
+    roofGrad.addColorStop(1, '#475363');
+    ctx.fillStyle = roofGrad;
+    fillRoundedRect(ctx, bk.x, bk.y, roofW + 4, roofH, 3);
+
+    // Top-left cold moonlight rim highlight on roof slab
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.45)';
+    ctx.fillRect(bk.x + 2, bk.y + 1, bk.w - 5, 2.2);
+    ctx.fillRect(bk.x + 1, bk.y + 1, 2.2, roofH - 4);
+
+    // Heavy reinforcement log timber deck set into roof top
+    const logX = bk.x + 6;
+    const logY = bk.y + 5;
+    const logW = bk.w - 12;
+    const logH = Math.max(10, roofH - 10);
+    ctx.fillStyle = '#4e321a';
+    fillRoundedRect(ctx, logX, logY, logW, logH, 2);
+    for (let ly = logY + 1; ly < logY + logH - 2; ly += 5.5) {
+      ctx.fillStyle = '#7c522d';
+      fillRoundedRect(ctx, logX + 1, ly, logW - 2, 4.2, 1.5);
+      // Rounded log top highlight
+      ctx.fillStyle = '#a37142';
+      ctx.fillRect(logX + 2, ly + 0.6, logW - 4, 1.3);
+      // Crevice line
+      ctx.fillStyle = '#2e1c0e';
+      ctx.fillRect(logX + 1, ly + 4.1, logW - 2, 1);
     }
-    ctx.fillStyle = '#4a311a';
-    for (let ly = bk.y + 12; ly < bk.y + bk.h - 10; ly += 6) {
-      ctx.fillRect(bk.x + 7, ly, bk.w - 14, 1);
-    }
-    // Cross-brace timber straps
-    ctx.fillStyle = '#3b2412';
-    ctx.fillRect(bk.x + 12, bk.y + 6, 4, bk.h - 14);
-    ctx.fillRect(bk.x + bk.w - 16, bk.y + 6, 4, bk.h - 14);
+    // Iron cross-straps bolting roof logs
+    ctx.fillStyle = '#272f3b';
+    ctx.fillRect(logX + 6, logY, 3.5, logH);
+    ctx.fillRect(logX + logW - 9.5, logY, 3.5, logH);
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(logX + 7, logY + 2, 1.5, 1.5);
+    ctx.fillRect(logX + logW - 8.5, logY + 2, 1.5, 1.5);
 
     // Subtle rear access hatch (visual clue that flanks/rear are vulnerable to satchels!)
     ctx.fillStyle = '#1e293b';
-    ctx.fillRect(cx - 8, bk.y + 1, 16, 5);
+    fillRoundedRect(ctx, cx - 9, bk.y + 1, 18, 5, 1.5);
     ctx.fillStyle = '#eab308';
-    ctx.fillRect(cx - 2, bk.y + 2, 4, 2);
+    ctx.fillRect(cx - 2.5, bk.y + 2.2, 5, 2);
 
-    // Dark front embrasure firing slit along south wall
-    ctx.fillStyle = '#090d14';
-    ctx.fillRect(cx - 13, bk.y + bk.h - 10, 26, 7);
+    // Crisp outer dark contour
+    ctx.strokeStyle = '#131b26';
+    ctx.lineWidth = 1.4;
+    strokeRoundedRect(ctx, bk.x + 0.5, bk.y + 0.5, bk.w - 1, bk.h - 1, 3);
 
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(bk.x + 0.5, bk.y + 0.5, bk.w - 1, bk.h - 1);
-
-    // Swiveling heavy machine-gun barrel emerging from front embrasure
+    // 5. Swiveling heavy machine-gun barrel emerging from front embrasure
     ctx.save();
     ctx.translate(cx, bk.y + bk.h - 7);
     ctx.rotate(bk.currentAngle);
+    ctx.fillStyle = 'rgba(8, 12, 20, 0.45)';
+    ctx.fillRect(-2, 0.5, 24, 5);
     ctx.fillStyle = '#1e293b';
-    ctx.fillRect(-4, -3, 22, 6);
+    fillRoundedRect(ctx, -4, -3.2, 22, 6.4, 1.5);
+    // Cooling jacket metallic highlight
     ctx.fillStyle = '#64748b';
-    ctx.fillRect(6, -2, 10, 4);
+    ctx.fillRect(4, -2.3, 11, 2.2);
     ctx.fillStyle = '#0f172a';
-    ctx.fillRect(16, -2, 6, 4);
+    ctx.fillRect(16, -1.8, 7, 3.6);
     if (bk.muzzleFlash > 0) {
       ctx.fillStyle = '#fef08a';
-      ctx.fillRect(21, -4, 10, 8);
+      ctx.beginPath();
+      ctx.ellipse(27, 0, 7, 4.5, 0, 0, Math.PI * 2);
+      ctx.fill();
       ctx.fillStyle = '#f97316';
-      ctx.fillRect(27, -2, 7, 4);
+      ctx.beginPath();
+      ctx.ellipse(31, 0, 4.5, 2.5, 0, 0, Math.PI * 2);
+      ctx.fill();
     }
     ctx.restore();
 
@@ -3630,7 +4146,10 @@ export class GameRenderer {
 
       // Satchel charge stuck on rear-center roof
       ctx.fillStyle = '#78350f';
-      ctx.fillRect(cx - 7, bk.y + 4, 14, 11);
+      fillRoundedRect(ctx, cx - 7, bk.y + 4, 14, 11, 2);
+      ctx.strokeStyle = '#291506';
+      ctx.lineWidth = 1;
+      strokeRoundedRect(ctx, cx - 7, bk.y + 4, 14, 11, 2);
       ctx.fillStyle = blink ? '#ef4444' : '#fde047';
       ctx.fillRect(cx - 4, bk.y + 7, 8, 5);
 
@@ -3869,210 +4388,388 @@ export class GameRenderer {
     isRiverStyle = false
   ): void {
     ctx.save();
-    // Subtle crisp ground contact offset (no dark blurry shadow)
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
-    ctx.fillRect(o.x + 2, o.y + 3, o.w, o.h);
 
     if (o.kind === 'sandbag') {
       const damaged = o.hp < o.maxHp * 0.5;
       const flash = o.hitFlash > 0;
       const horizontal = o.w >= o.h;
 
+      // Grounding bottom-right oblique shadow under sandbag breastwork
+      drawCastRectShadow(ctx, o.x, o.y, o.w, o.h, damaged ? 3 : 5, damaged ? 4 : 6, 0.32);
+
+      // Helper to render one plump rounded 2.5D burlap sandbag with crevice outline, top-left highlight & bottom-right shade
+      const drawBag = (bx: number, by: number, bw: number, bh: number, isTopTier: boolean) => {
+        if (bw < 4 || bh < 4) return;
+        const rad = Math.min(4.2, bw * 0.35, bh * 0.35);
+        // Dark burlap underside / thickness
+        ctx.fillStyle = flash
+          ? '#f5ecd7'
+          : isTopTier
+            ? damaged
+              ? '#8f784f'
+              : '#bda474'
+            : damaged
+              ? '#78633f'
+              : '#a28a5d';
+        fillRoundedRect(ctx, bx, by, bw, bh, rad);
+
+        if (!flash) {
+          // Bottom-right shaded belly
+          ctx.fillStyle = 'rgba(54, 42, 24, 0.34)';
+          fillRoundedRect(ctx, bx + 1.5, by + bh * 0.58, bw - 2, bh * 0.38, rad * 0.6);
+
+          // Top-left moonlit highlight crest
+          ctx.fillStyle = isTopTier ? 'rgba(244, 232, 202, 0.55)' : 'rgba(226, 210, 174, 0.38)';
+          fillRoundedRect(ctx, bx + 1.8, by + 1.2, Math.max(2, bw - 4.5), Math.max(1.8, bh * 0.32), rad * 0.5);
+
+          // Stitched burlap tie creases near ends
+          ctx.fillStyle = 'rgba(68, 52, 28, 0.45)';
+          if (bw >= bh) {
+            ctx.fillRect(bx + 2.2, by + bh * 0.3, 1.2, bh * 0.4);
+            ctx.fillRect(bx + bw - 3.4, by + bh * 0.3, 1.2, bh * 0.4);
+          } else {
+            ctx.fillRect(bx + bw * 0.3, by + 2.2, bw * 0.4, 1.2);
+            ctx.fillRect(bx + bw * 0.3, by + bh - 3.4, bw * 0.4, 1.2);
+          }
+        }
+
+        // Deep crevice outline separating individual sandbags
+        ctx.strokeStyle = damaged ? '#3f321e' : '#524127';
+        ctx.lineWidth = 1.05;
+        strokeRoundedRect(ctx, bx, by, bw, bh, rad);
+      };
+
       if (damaged) {
-        // Damaged / partially collapsed sandbag (<50% HP): darker tone, ragged silhouette, spilled sand
-        // Scattered loose sand fringe around the base
-        ctx.fillStyle = '#8f7a54';
-        for (let i = 0; i < 6; i++) {
-          const sx = Math.round(o.x - 3 + hash2d(o.damageSeed + i * 2.3, 4.1) * (o.w + 6));
-          const sy = Math.round(o.y - 3 + hash2d(8.7, o.damageSeed + i * 4.5) * (o.h + 6));
-          ctx.fillRect(sx, sy, 3, 3);
+        // Spilled loose sand halo around compromised bags
+        ctx.fillStyle = 'rgba(150, 128, 88, 0.52)';
+        for (let i = 0; i < 7; i++) {
+          const sx = o.x - 3 + hash2d(o.damageSeed + i * 2.3, 4.1) * (o.w + 6);
+          const sy = o.y - 3 + hash2d(8.7, o.damageSeed + i * 4.5) * (o.h + 6);
+          ctx.beginPath();
+          ctx.ellipse(sx, sy, 4.5, 3, i * 0.5, 0, Math.PI * 2);
+          ctx.fill();
         }
+      }
 
-        // Irregular collapsed base
-        ctx.fillStyle = flash ? '#e2d3b3' : '#736040';
-        ctx.fillRect(o.x + 1, o.y + 1, o.w - 2, o.h - 2);
+      // Dark earthen mortar / crevice bed underneath staggered courses
+      ctx.fillStyle = damaged ? '#53442c' : '#635133';
+      fillRoundedRect(ctx, o.x + 0.5, o.y + 1, o.w - 1, o.h - 1, 3.5);
 
-        if (horizontal) {
-          const bagW = 16;
-          let idx = 0;
-          for (let bx = o.x + 2; bx < o.x + o.w - 4; bx += bagW, idx++) {
-            const w = Math.min(bagW - 2, o.x + o.w - bx - 2);
-            const notch = idx % 2 === 0 ? 1 : -1;
-            // Top ragged row (some bags slumped/torn)
-            if (idx % 3 !== 1) {
-              ctx.fillStyle = flash ? '#f5ecd7' : '#967f56';
-              ctx.fillRect(bx, o.y + 2 + Math.max(0, notch), w - 1, 7);
-              ctx.fillStyle = '#ad9569';
-              ctx.fillRect(bx + 2, o.y + 3 + Math.max(0, notch), Math.max(2, w - 5), 2);
-            } else {
-              // Torn open middle bag spilling dark sand
-              ctx.fillStyle = '#5c4c32';
-              ctx.fillRect(bx + 1, o.y + 4, Math.max(4, w - 3), 5);
-            }
-            // Bottom jagged row
-            ctx.fillStyle = flash ? '#f5ecd7' : '#856f49';
-            ctx.fillRect(bx + (notch > 0 ? 1 : 0), o.y + 11, w - 1, 8);
-            ctx.fillStyle = '#4a3d27';
-            ctx.fillRect(bx + 4, o.y + 12, 3, 4);
-          }
-        } else {
-          const bagH = 16;
-          let idx = 0;
-          for (let by = o.y + 2; by < o.y + o.h - 4; by += bagH, idx++) {
-            const h = Math.min(bagH - 2, o.y + o.h - by - 2);
-            const notch = idx % 2 === 0 ? 1 : -1;
-            if (idx % 3 !== 1) {
-              ctx.fillStyle = flash ? '#f5ecd7' : '#967f56';
-              ctx.fillRect(o.x + 2 + Math.max(0, notch), by, 7, h - 1);
-              ctx.fillStyle = '#ad9569';
-              ctx.fillRect(o.x + 3 + Math.max(0, notch), by + 2, 2, Math.max(2, h - 5));
-            } else {
-              ctx.fillStyle = '#5c4c32';
-              ctx.fillRect(o.x + 4, by + 1, 5, Math.max(4, h - 3));
-            }
-            ctx.fillStyle = flash ? '#f5ecd7' : '#856f49';
-            ctx.fillRect(o.x + 11, by + (notch > 0 ? 1 : 0), 8, h - 1);
-            ctx.fillStyle = '#4a3d27';
-            ctx.fillRect(o.x + 12, by + 4, 4, 3);
-          }
+      if (horizontal) {
+        const bagW = 17;
+        const rowH = Math.max(7.5, Math.min(11, o.h * 0.54));
+        // Bottom/rear course
+        let idx = 0;
+        for (let bx = o.x; bx < o.x + o.w - 4; bx += bagW - 1, idx++) {
+          const bw = Math.min(bagW, o.x + o.w - bx);
+          if (damaged && idx % 4 === 2) continue;
+          drawBag(bx, o.y + o.h - rowH, bw, rowH, false);
         }
-
-        // Jagged dark crack border
-        ctx.strokeStyle = '#473a24';
-        ctx.lineWidth = 1;
-        ctx.setLineDash([5, 3]);
-        ctx.strokeRect(o.x + 1, o.y + 1, o.w - 2, o.h - 2);
-        ctx.setLineDash([]);
+        // Staggered overlapping top course
+        idx = 0;
+        for (let bx = o.x - 5; bx < o.x + o.w - 4; bx += bagW - 1, idx++) {
+          const x0 = Math.max(o.x, bx);
+          const bw = Math.min(bx + bagW, o.x + o.w) - x0;
+          if (damaged && idx % 3 === 1) {
+            // Torn sandbag crater spilling dark sand
+            ctx.fillStyle = '#473923';
+            ctx.beginPath();
+            ctx.ellipse(x0 + bw * 0.5, o.y + rowH * 0.55, Math.max(3, bw * 0.36), 3.4, 0, 0, Math.PI * 2);
+            ctx.fill();
+            continue;
+          }
+          drawBag(x0, o.y, bw, rowH, true);
+        }
       } else {
-        // Intact warm sandy yellow (#bfa77a)
-        ctx.fillStyle = flash ? '#e2d3b3' : '#9c855a';
-        ctx.fillRect(o.x, o.y, o.w, o.h);
-
-        if (horizontal) {
-          const bagW = 16;
-          for (let bx = o.x + 2; bx < o.x + o.w - 4; bx += bagW) {
-            const w = Math.min(bagW - 2, o.x + o.w - bx - 2);
-            ctx.fillStyle = flash ? '#fef3c7' : '#bfa77a';
-            ctx.fillRect(bx, o.y + 2, w, 8);
-            ctx.fillStyle = '#d6c198';
-            ctx.fillRect(bx + 2, o.y + 3, Math.max(2, w - 4), 2);
-            ctx.fillStyle = flash ? '#f5ecd7' : '#b0986c';
-            ctx.fillRect(bx, o.y + 12, w, 8);
-            ctx.fillStyle = '#cab48a';
-            ctx.fillRect(bx + 2, o.y + 13, Math.max(2, w - 4), 2);
-          }
-        } else {
-          const bagH = 16;
-          for (let by = o.y + 2; by < o.y + o.h - 4; by += bagH) {
-            const h = Math.min(bagH - 2, o.y + o.h - by - 2);
-            ctx.fillStyle = flash ? '#fef3c7' : '#bfa77a';
-            ctx.fillRect(o.x + 2, by, 8, h);
-            ctx.fillStyle = '#d6c198';
-            ctx.fillRect(o.x + 3, by + 2, 2, Math.max(2, h - 4));
-            ctx.fillStyle = flash ? '#f5ecd7' : '#b0986c';
-            ctx.fillRect(o.x + 12, by, 8, h);
-            ctx.fillStyle = '#cab48a';
-            ctx.fillRect(o.x + 13, by + 2, 2, Math.max(2, h - 4));
-          }
+        const bagH = 17;
+        const colW = Math.max(7.5, Math.min(11, o.w * 0.54));
+        // East shaded course
+        let idx = 0;
+        for (let by = o.y; by < o.y + o.h - 4; by += bagH - 1, idx++) {
+          const bh = Math.min(bagH, o.y + o.h - by);
+          if (damaged && idx % 4 === 2) continue;
+          drawBag(o.x + o.w - colW, by, colW, bh, false);
         }
-
-        ctx.strokeStyle = '#6b5838';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(o.x + 0.5, o.y + 0.5, o.w - 1, o.h - 1);
+        // Staggered overlapping west/top lit course
+        idx = 0;
+        for (let by = o.y - 5; by < o.y + o.h - 4; by += bagH - 1, idx++) {
+          const y0 = Math.max(o.y, by);
+          const bh = Math.min(by + bagH, o.y + o.h) - y0;
+          if (damaged && idx % 3 === 1) {
+            ctx.fillStyle = '#473923';
+            ctx.beginPath();
+            ctx.ellipse(o.x + colW * 0.55, y0 + bh * 0.5, 3.4, Math.max(3, bh * 0.36), 0, 0, Math.PI * 2);
+            ctx.fill();
+            continue;
+          }
+          drawBag(o.x, y0, colW, bh, true);
+        }
       }
 
       // Subtle durability hairline only when damaged (<100%)
       if (o.hp < o.maxHp) {
         const ratio = Math.max(0, o.hp / o.maxHp);
         const bx = Math.round(o.x + o.w / 2 - 12);
-        const by = o.y - 5;
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+        const by = o.y - 6;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
         ctx.fillRect(bx, by, 24, 3);
         ctx.fillStyle = ratio < 0.5 ? '#f97316' : '#e5c687';
         ctx.fillRect(bx, by, Math.round(24 * ratio), 3);
       }
     } else if (o.kind === 'crate') {
-      ctx.fillStyle = '#8a6d49';
-      ctx.fillRect(o.x, o.y, o.w, o.h);
-      ctx.fillStyle = '#a8875e';
-      ctx.fillRect(o.x + 3, o.y + 3, o.w - 6, o.h - 6);
-      ctx.strokeStyle = '#5c462c';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(o.x + 1, o.y + 1, o.w - 2, o.h - 2);
-      ctx.beginPath();
-      ctx.moveTo(o.x + 3, o.y + 3);
-      ctx.lineTo(o.x + o.w - 3, o.y + o.h - 3);
-      ctx.stroke();
-    } else if (o.kind === 'tower') {
-      if (isRiverStyle) {
-        // Rustic wooden riverside sentry watchtower (简易木哨塔)
-        ctx.fillStyle = '#5c3d22';
-        ctx.fillRect(o.x, o.y, o.w, o.h);
-        ctx.fillStyle = '#7c5533';
-        ctx.fillRect(o.x + 3, o.y + 3, o.w - 6, o.h - 6);
-        // Wooden plank slats
-        ctx.fillStyle = '#4a311a';
-        for (let py = o.y + 8; py < o.y + o.h - 4; py += 7) {
-          ctx.fillRect(o.x + 4, py, o.w - 8, 2);
+      // 2.5D Military Munitions Crate: oblique shadow + south/east wooden wall thickness + plank seams + iron corner brackets
+      drawCastRectShadow(ctx, o.x, o.y, o.w, o.h, 5, 6, 0.34);
+
+      const sideDepth = Math.min(6, Math.max(4, Math.floor(Math.min(o.w, o.h) * 0.16)));
+      const topW = o.w - sideDepth * 0.55;
+      const topH = o.h - sideDepth;
+
+      // Visible south dark wood wall face
+      ctx.fillStyle = '#5c4327';
+      ctx.fillRect(o.x, o.y + topH, o.w, sideDepth);
+      // Visible east darkest wood side edge
+      ctx.fillStyle = '#46321b';
+      ctx.fillRect(o.x + topW, o.y + 1, o.w - topW, o.h - 1);
+
+      // Top lid lit plank surface
+      const lidGrad = ctx.createLinearGradient(o.x, o.y, o.x + topW, o.y + topH);
+      lidGrad.addColorStop(0, '#ba9768');
+      lidGrad.addColorStop(0.65, '#9d7b50');
+      lidGrad.addColorStop(1, '#82633d');
+      ctx.fillStyle = lidGrad;
+      ctx.fillRect(o.x, o.y, topW, topH);
+
+      // Recessed inner plank slats
+      const innerPad = 3;
+      if (topW > 12 && topH > 12) {
+        ctx.fillStyle = '#8b6a42';
+        ctx.fillRect(o.x + innerPad, o.y + innerPad, topW - innerPad * 2, topH - innerPad * 2);
+        ctx.strokeStyle = 'rgba(62, 43, 22, 0.55)';
+        ctx.lineWidth = 1;
+        const plankStep = 6;
+        for (let py = o.y + innerPad + plankStep; py < o.y + topH - innerPad; py += plankStep) {
+          ctx.beginPath();
+          ctx.moveTo(o.x + innerPad, py);
+          ctx.lineTo(o.x + topW - innerPad, py);
+          ctx.stroke();
         }
-        // Four corner timber posts
-        ctx.fillStyle = '#3b2412';
-        ctx.fillRect(o.x + 1, o.y + 1, 7, 7);
-        ctx.fillRect(o.x + o.w - 8, o.y + 1, 7, 7);
-        ctx.fillRect(o.x + 1, o.y + o.h - 8, 7, 7);
-        ctx.fillRect(o.x + o.w - 8, o.y + o.h - 8, 7, 7);
-        ctx.fillStyle = '#a37246';
-        ctx.fillRect(o.x + 2, o.y + 2, 3, 3);
-        ctx.fillRect(o.x + o.w - 7, o.y + 2, 3, 3);
-        ctx.strokeStyle = '#2d1c0d';
-        ctx.lineWidth = 1.5;
+        // Diagonal timber cross-brace
+        ctx.strokeStyle = '#6c4f2e';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(o.x + innerPad + 1, o.y + innerPad + 1);
+        ctx.lineTo(o.x + topW - innerPad - 1, o.y + topH - innerPad - 1);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(232, 209, 169, 0.35)';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(o.x + innerPad + 1, o.y + innerPad);
+        ctx.lineTo(o.x + topW - innerPad - 1, o.y + topH - innerPad - 2);
+        ctx.stroke();
+      }
+
+      // Top-left moonlight bevel edge on lid
+      ctx.fillStyle = 'rgba(246, 232, 200, 0.42)';
+      ctx.fillRect(o.x + 1, o.y + 1, topW - 2, 1.5);
+      ctx.fillRect(o.x + 1, o.y + 1, 1.5, topH - 2);
+
+      // Heavy iron corner brackets with tiny bright steel rivets (铁皮包角)
+      const bkSz = Math.min(6, Math.max(4, Math.floor(Math.min(topW, topH) * 0.22)));
+      ctx.fillStyle = '#27303c';
+      ctx.fillRect(o.x, o.y, bkSz, 2.5);
+      ctx.fillRect(o.x, o.y, 2.5, bkSz);
+      ctx.fillRect(o.x + topW - bkSz, o.y, bkSz, 2.5);
+      ctx.fillRect(o.x + topW - 2.5, o.y, 2.5, bkSz);
+      ctx.fillRect(o.x, o.y + topH - 2.5, bkSz, 2.5);
+      ctx.fillRect(o.x, o.y + topH - bkSz, 2.5, bkSz);
+      ctx.fillRect(o.x + topW - bkSz, o.y + topH - 2.5, bkSz, 2.5);
+      ctx.fillRect(o.x + topW - 2.5, o.y + topH - bkSz, 2.5, bkSz);
+      // Rivet glints
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(o.x + 1, o.y + 1, 1.2, 1.2);
+      ctx.fillRect(o.x + topW - 2.2, o.y + 1, 1.2, 1.2);
+      ctx.fillRect(o.x + 1, o.y + topH - 2.2, 1.2, 1.2);
+
+      // Outer dark contour
+      ctx.strokeStyle = '#2c1e0f';
+      ctx.lineWidth = 1.25;
+      ctx.strokeRect(o.x + 0.5, o.y + 0.5, o.w - 1, o.h - 1);
+    } else if (o.kind === 'tower') {
+      // 2.5D Watchtower / Barracks / Guardhouse: tall oblique shadow + visible south/east wall thickness + overhanging roof + dark firing slits
+      drawCastRectShadow(ctx, o.x, o.y, o.w, o.h, 9, 10, 0.38);
+
+      const wallThick = Math.min(11, Math.max(7, Math.floor(o.h * 0.24)));
+      const eastThick = Math.min(7, Math.max(4, Math.floor(o.w * 0.14)));
+      const roofW = o.w - eastThick;
+      const roofH = o.h - wallThick;
+
+      if (isRiverStyle) {
+        // Rustic riverside wooden watchtower (2.5D timber walls + pitched log roof)
+        ctx.fillStyle = '#472e18';
+        ctx.fillRect(o.x, o.y + roofH, o.w, wallThick);
+        ctx.fillStyle = '#332010';
+        ctx.fillRect(o.x + roofW, o.y + 2, eastThick, o.h - 2);
+
+        // Dark south firing embrasure slit on wooden tower wall
+        ctx.fillStyle = '#070a0f';
+        fillRoundedRect(ctx, o.x + roofW * 0.26, o.y + roofH + 2.5, roofW * 0.48, Math.max(3.5, wallThick - 5), 1);
+
+        // Eave shadow cast onto south wall
+        ctx.fillStyle = 'rgba(8, 12, 20, 0.45)';
+        ctx.fillRect(o.x, o.y + roofH, roofW + 2, 2.5);
+
+        // Pitched overhanging wooden roof (lit top-left slope, darker bottom-right slope)
+        const rGrad = ctx.createLinearGradient(o.x, o.y, o.x + roofW, o.y + roofH);
+        rGrad.addColorStop(0, '#96683e');
+        rGrad.addColorStop(0.55, '#774f2c');
+        rGrad.addColorStop(1, '#58381d');
+        ctx.fillStyle = rGrad;
+        fillRoundedRect(ctx, o.x - 1, o.y - 1, roofW + 3, roofH + 2, 2.5);
+
+        // Roof timber plank seams
+        ctx.fillStyle = 'rgba(42, 24, 10, 0.42)';
+        for (let py = o.y + 5; py < o.y + roofH - 2; py += 6) {
+          ctx.fillRect(o.x + 1, py, roofW - 1, 1.3);
+        }
+        // Central roof ridge beam with top-left highlight
+        const midY = o.y + roofH * 0.5;
+        ctx.fillStyle = '#3a2210';
+        ctx.fillRect(o.x + 1, midY - 1, roofW, 3);
+        ctx.fillStyle = '#c4905c';
+        ctx.fillRect(o.x + 1, midY - 1.5, roofW, 1.3);
+
+        // Four beveled corner timber posts
+        ctx.fillStyle = '#2d1a0b';
+        const ps = 6;
+        ctx.fillRect(o.x, o.y, ps, ps);
+        ctx.fillRect(o.x + roofW - ps + 1, o.y, ps, ps);
+        ctx.fillRect(o.x, o.y + roofH - ps + 1, ps, ps);
+        ctx.fillRect(o.x + roofW - ps + 1, o.y + roofH - ps + 1, ps, ps);
+        ctx.fillStyle = '#b7824e';
+        ctx.fillRect(o.x + 1, o.y + 1, 2.5, 2.5);
+        ctx.fillRect(o.x + roofW - ps + 2, o.y + 1, 2.5, 2.5);
+
+        ctx.strokeStyle = '#1f1207';
+        ctx.lineWidth = 1.4;
         ctx.strokeRect(o.x + 0.5, o.y + 0.5, o.w - 1, o.h - 1);
       } else {
-        ctx.fillStyle = '#475569';
-        ctx.fillRect(o.x, o.y, o.w, o.h);
-        ctx.fillStyle = '#64748b';
-        ctx.fillRect(o.x + 4, o.y + 4, o.w - 8, o.h - 8);
+        // Reinforced concrete military watchtower / guardhouse / barracks block (2.5D extruded)
+        // South concrete wall (mid-dark) + East concrete wall (deepest shade)
+        const sWall = ctx.createLinearGradient(0, o.y + roofH, 0, o.y + o.h);
+        sWall.addColorStop(0, '#4d5b6d');
+        sWall.addColorStop(1, '#333e4d');
+        ctx.fillStyle = sWall;
+        ctx.fillRect(o.x, o.y + roofH, o.w, wallThick);
+
+        ctx.fillStyle = '#2b3544';
+        ctx.fillRect(o.x + roofW, o.y + 2, eastThick, o.h - 2);
+
+        // Recessed pitch-black firing slits / barracks windows along south wall
+        const slitCount = Math.max(1, Math.floor(roofW / 28));
+        const slitSpacing = roofW / (slitCount + 1);
+        for (let i = 1; i <= slitCount; i++) {
+          const sx = o.x + slitSpacing * i - 6;
+          const sy = o.y + roofH + Math.max(2, wallThick * 0.28);
+          ctx.fillStyle = '#070a10';
+          fillRoundedRect(ctx, sx, sy, 12, Math.max(3.5, wallThick * 0.42), 1);
+          ctx.fillStyle = 'rgba(148, 163, 184, 0.35)';
+          ctx.fillRect(sx, sy + Math.max(3.5, wallThick * 0.42), 12, 0.9);
+        }
+
+        // Eave shadow cast by roof lip onto south & east walls
+        ctx.fillStyle = 'rgba(7, 11, 18, 0.5)';
+        ctx.fillRect(o.x + 1, o.y + roofH, roofW + 2, 2.5);
+        ctx.fillRect(o.x + roofW, o.y + 2, 2.2, roofH);
+
+        // Elevated concrete roof slab (top-left moonlit -> bottom-right shadowed)
+        const rGrad = ctx.createLinearGradient(o.x, o.y, o.x + roofW, o.y + roofH);
+        rGrad.addColorStop(0, '#8d9cad');
+        rGrad.addColorStop(0.55, '#687687');
+        rGrad.addColorStop(1, '#4c596a');
+        ctx.fillStyle = rGrad;
+        fillRoundedRect(ctx, o.x, o.y, roofW + 1, roofH + 1, 2);
+
+        // Parapet inner recessed roof deck
+        if (roofW > 18 && roofH > 16) {
+          ctx.fillStyle = '#566373';
+          ctx.fillRect(o.x + 4, o.y + 4, roofW - 8, roofH - 8);
+          // Inner top-left parapet drop shadow
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.32)';
+          ctx.fillRect(o.x + 4, o.y + 4, roofW - 8, 2.2);
+          ctx.fillRect(o.x + 4, o.y + 4, 2.2, roofH - 8);
+          // Subtle roof concrete panel seam
+          ctx.strokeStyle = 'rgba(30, 41, 59, 0.32)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(o.x + roofW * 0.5, o.y + 4);
+          ctx.lineTo(o.x + roofW * 0.5, o.y + roofH - 4);
+          ctx.stroke();
+        }
+
+        // Crisp top-left cold-moonlight parapet catch-light
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.52)';
+        ctx.fillRect(o.x + 1, o.y + 1, roofW - 2, 2);
+        ctx.fillRect(o.x + 1, o.y + 1, 2, roofH - 2);
+
+        // Reinforced corner buttress blocks
         ctx.fillStyle = '#94a3b8';
-        ctx.fillRect(o.x + 2, o.y + 2, 6, 6);
-        ctx.fillRect(o.x + o.w - 8, o.y + 2, 6, 6);
-        ctx.fillRect(o.x + 2, o.y + o.h - 8, 6, 6);
-        ctx.fillRect(o.x + o.w - 8, o.y + o.h - 8, 6, 6);
-        ctx.strokeStyle = '#1e293b';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(o.x + 1, o.y + 1, o.w - 2, o.h - 2);
+        ctx.fillRect(o.x + 1, o.y + 1, 5, 5);
+        ctx.fillRect(o.x + roofW - 5, o.y + 1, 5, 5);
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(o.x + 1, o.y + roofH - 5, 5, 5);
+        ctx.fillRect(o.x + roofW - 5, o.y + roofH - 5, 5, 5);
+
+        ctx.strokeStyle = '#111827';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(o.x + 0.5, o.y + 0.5, o.w - 1, o.h - 1);
       }
     } else if (o.kind === 'rock') {
-      // Smooth river shoal boulder (浅滩石块) with moonlit faceted highlight & wet rim
+      // Faceted 2.5D river boulder with bottom-right grounding shadow, wet water rim & moonlit top-left ridge
       const rcx = Math.round(o.x + o.w / 2);
       const rcy = Math.round(o.y + o.h / 2);
-      ctx.fillStyle = 'rgba(219, 234, 254, 0.28)';
+      drawGroundShadowEllipse(ctx, rcx, rcy, o.w * 0.5, o.h * 0.45, 4, 5, 0.3);
+
+      // Subtle wet ripple rim
+      ctx.fillStyle = 'rgba(219, 234, 254, 0.24)';
       ctx.beginPath();
-      ctx.ellipse(rcx, rcy + 1, o.w * 0.56, o.h * 0.54, 0, 0, Math.PI * 2);
+      ctx.ellipse(rcx, rcy + 1, o.w * 0.56, o.h * 0.53, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = '#525f69';
+      // Main rock gradient body
+      const rockGrad = ctx.createLinearGradient(o.x, o.y, o.x + o.w, o.y + o.h);
+      rockGrad.addColorStop(0, '#8596a3');
+      rockGrad.addColorStop(0.55, '#596772');
+      rockGrad.addColorStop(1, '#36414b');
+      ctx.fillStyle = rockGrad;
       ctx.beginPath();
-      ctx.ellipse(rcx, rcy, o.w * 0.5, o.h * 0.48, 0, 0, Math.PI * 2);
+      ctx.ellipse(rcx, rcy, o.w * 0.5, o.h * 0.47, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = '#6e7e8a';
+      // Faceted upper-left moonlit rock crest
+      ctx.fillStyle = '#9db0bd';
       ctx.beginPath();
-      ctx.ellipse(rcx - 2, rcy - 2, o.w * 0.36, o.h * 0.32, -0.2, 0, Math.PI * 2);
+      ctx.ellipse(rcx - o.w * 0.11, rcy - o.h * 0.12, o.w * 0.28, o.h * 0.22, -0.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.42)';
+      ctx.beginPath();
+      ctx.ellipse(rcx - o.w * 0.15, rcy - o.h * 0.17, o.w * 0.14, o.h * 0.09, -0.25, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = '#94a3b8';
-      ctx.fillRect(rcx - Math.floor(o.w * 0.2), rcy - Math.floor(o.h * 0.22), Math.max(4, Math.floor(o.w * 0.26)), 3);
-
-      ctx.strokeStyle = '#334155';
-      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 1.3;
       ctx.beginPath();
-      ctx.ellipse(rcx, rcy, o.w * 0.5, o.h * 0.48, 0, 0, Math.PI * 2);
+      ctx.ellipse(rcx, rcy, o.w * 0.5, o.h * 0.47, 0, 0, Math.PI * 2);
       ctx.stroke();
     } else if (o.kind === 'fence') {
-      // Barbed-wire & wooden stake airfield perimeter fence (impassable)
+      // Barbed-wire & wooden stake airfield perimeter fence with cast pole shadows
       const midY = Math.round(o.y + o.h / 2);
+
+      // Soft cast shadow on ground to bottom-right
+      ctx.fillStyle = 'rgba(10, 16, 28, 0.22)';
+      ctx.fillRect(o.x + 3, midY + 2, o.w, 5);
+
       // Tension wires
-      ctx.strokeStyle = '#334155';
+      ctx.strokeStyle = '#293545';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(o.x, midY - 3);
@@ -4081,127 +4778,331 @@ export class GameRenderer {
       ctx.lineTo(o.x + o.w, midY + 3);
       ctx.stroke();
 
-      // Diagonal barbed wire coils & bright metallic glints
+      // Coiled barbed-wire loops & metallic moonlit glints
       ctx.strokeStyle = '#475569';
-      ctx.lineWidth = 1;
-      for (let bx = o.x + 6; bx < o.x + o.w - 6; bx += 14) {
+      ctx.lineWidth = 1.1;
+      for (let bx = o.x + 6; bx < o.x + o.w - 6; bx += 13) {
         ctx.beginPath();
-        ctx.moveTo(bx, midY - 5);
-        ctx.lineTo(bx + 8, midY + 5);
-        ctx.moveTo(bx + 8, midY - 5);
-        ctx.lineTo(bx, midY + 5);
+        ctx.ellipse(bx + 4, midY, 5.5, 4.5, 0.35, 0, Math.PI * 2);
         ctx.stroke();
-        ctx.fillStyle = '#cbd5e1';
-        ctx.fillRect(bx + 3, midY - 1, 2, 2);
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(bx + 2, midY - 2, 1.8, 1.8);
       }
 
-      // Wooden stakes spaced evenly along fence line
+      // 2.5D wooden stakes with cast shadows & lit top caps
       for (let px = o.x + 2; px <= o.x + o.w - 4; px += 28) {
-        ctx.fillStyle = '#452b16';
-        ctx.fillRect(px, o.y, 5, o.h);
-        ctx.fillStyle = '#78502e';
+        ctx.fillStyle = 'rgba(10, 16, 28, 0.32)';
+        ctx.fillRect(px + 3, o.y + 3, 5, o.h + 2);
+        ctx.fillStyle = '#3d2410';
+        fillRoundedRect(ctx, px, o.y, 5.5, o.h, 1.2);
+        ctx.fillStyle = '#7c522d';
         ctx.fillRect(px + 1, o.y + 1, 3, o.h - 2);
-        ctx.fillStyle = '#a37246';
-        ctx.fillRect(px + 1, o.y + 1, 2, 3);
+        ctx.fillStyle = '#b7824e';
+        ctx.fillRect(px + 1, o.y + 1, 2.5, 2.5);
       }
     }
     ctx.restore();
   }
 
   private drawAircraft(ctx: CanvasRenderingContext2D, a: Aircraft, time: number): void {
-    ctx.save();
-    ctx.translate(Math.round(a.x), Math.round(a.y));
-    ctx.rotate(a.angle);
+    const ax = Math.round(a.x);
+    const ay = Math.round(a.y);
 
     if (a.state === 'destroyed') {
-      // Charred pixel wreckage
-      ctx.fillStyle = '#272f38';
-      ctx.fillRect(-44, -9, 86, 18);
-      ctx.fillRect(-16, -40, 22, 32);
-      ctx.fillRect(-12, 10, 20, 28);
-      ctx.fillStyle = '#64748b';
-      ctx.fillRect(-26, -6, 18, 8);
-      ctx.fillRect(10, -4, 16, 10);
-      ctx.fillRect(-10, -32, 8, 14);
-      ctx.fillRect(-6, 18, 10, 12);
-      const flick = Math.sin(time * 16 + a.x) > 0;
-      ctx.fillStyle = flick ? '#f97316' : '#ef4444';
-      ctx.fillRect(-10, -6, 12, 10);
+      ctx.save();
+      // Scorched blast crater beneath destroyed aircraft (world space)
+      const crater = ctx.createRadialGradient(ax, ay, 8, ax, ay, 58);
+      crater.addColorStop(0, 'rgba(12, 10, 10, 0.72)');
+      crater.addColorStop(0.6, 'rgba(28, 22, 18, 0.38)');
+      crater.addColorStop(1, 'rgba(28, 22, 18, 0)');
+      ctx.fillStyle = crater;
+      ctx.beginPath();
+      ctx.ellipse(ax + 3, ay + 4, 60, 48, 0.1, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.translate(ax, ay);
+      ctx.rotate(a.angle);
+
+      // Broken twisted wing stubs with exposed charred ribs
+      ctx.fillStyle = '#1f262e';
+      ctx.beginPath();
+      ctx.moveTo(8, -8);
+      ctx.lineTo(4, -39);
+      ctx.lineTo(-12, -35);
+      ctx.lineTo(-14, -7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(9, 7);
+      ctx.lineTo(2, 34);
+      ctx.lineTo(-11, 28);
+      ctx.lineTo(-10, 8);
+      ctx.closePath();
+      ctx.fill();
+
+      // Twisted scorched fuselage frame
+      ctx.fillStyle = '#262d36';
+      fillRoundedRect(ctx, -44, -9, 86, 18, 5);
+      ctx.strokeStyle = '#0f141a';
+      ctx.lineWidth = 1.4;
+      strokeRoundedRect(ctx, -44, -9, 86, 18, 5);
+
+      // Torn curled aluminum skin & scorched structural ribs
+      ctx.fillStyle = '#525f6d';
+      ctx.fillRect(-30, -6, 18, 5);
+      ctx.fillRect(10, -4, 17, 8);
+      ctx.fillRect(-8, -31, 6, 15);
+      ctx.fillRect(-5, 16, 8, 12);
+      // Exposed blackened rib bars
+      ctx.fillStyle = '#0f172a';
+      for (let rx = -14; rx <= 8; rx += 5) {
+        ctx.fillRect(rx, -7, 2, 14);
+      }
+      // Charred faded Hinomaru remnant on broken port wing
+      ctx.fillStyle = 'rgba(127, 29, 29, 0.72)';
+      ctx.beginPath();
+      ctx.arc(-2, -25, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Glowing fire pocket & pulsing coals inside breached fuselage
+      const flick = 0.5 + 0.5 * Math.sin(time * 16 + a.x);
+      ctx.fillStyle = `rgba(234, 88, 12, ${(0.8 + flick * 0.2).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.ellipse(-4, -1, 10 + flick * 2.5, 6.5 + flick * 1.5, 0.2, 0, Math.PI * 2);
+      ctx.fill();
       ctx.fillStyle = '#fde047';
-      ctx.fillRect(-6, -3, 6, 5);
+      ctx.beginPath();
+      ctx.ellipse(-4, -1, 5, 3.2, 0.2, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
       return;
     }
 
-    // Soft elliptical contact shadows under aircraft fuselage & wings
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
+    // 1. Unified WORLD-SPACE bottom-right cast aircraft shadow (drawn BEFORE aircraft rotation!)
+    ctx.save();
+    ctx.translate(ax + 7, ay + 9);
+    ctx.rotate(a.angle);
+    ctx.fillStyle = 'rgba(8, 13, 24, 0.34)';
+    // Wing shadow
     ctx.beginPath();
-    ctx.ellipse(2, 6, 46, 12, 0, 0, Math.PI * 2);
+    ctx.moveTo(14, -10);
+    ctx.lineTo(8, -46);
+    ctx.lineTo(-9, -46);
+    ctx.lineTo(-15, -10);
+    ctx.lineTo(-15, 10);
+    ctx.lineTo(-9, 46);
+    ctx.lineTo(8, 46);
+    ctx.lineTo(14, 10);
+    ctx.closePath();
     ctx.fill();
+    // Fuselage & tail shadow
+    fillRoundedRect(ctx, -48, -9, 98, 18, 8);
+    fillRoundedRect(ctx, -46, -18, 13, 36, 4);
+    ctx.restore();
+
+    // 2. Detailed 2.5D Japanese Airfield Bomber/Fighter body
+    ctx.save();
+    ctx.translate(ax, ay);
+    ctx.rotate(a.angle);
+
+    // Tapered thick main wings with metallic bevel shading
+    const wingGrad = ctx.createLinearGradient(-15, -46, 15, 46);
+    wingGrad.addColorStop(0, '#e2e8f0');
+    wingGrad.addColorStop(0.45, '#cbd5e1');
+    wingGrad.addColorStop(0.85, '#94a3b8');
+    wingGrad.addColorStop(1, '#788699');
+    ctx.fillStyle = wingGrad;
     ctx.beginPath();
-    ctx.ellipse(-2, 6, 16, 44, 0, 0, Math.PI * 2);
+    ctx.moveTo(14, -9);
+    ctx.lineTo(8, -46);
+    ctx.quadraticCurveTo(0, -49, -8, -46);
+    ctx.lineTo(-15, -9);
+    ctx.lineTo(-15, 9);
+    ctx.lineTo(-8, 46);
+    ctx.quadraticCurveTo(0, 49, 8, 46);
+    ctx.lineTo(14, 9);
+    ctx.closePath();
     ctx.fill();
 
-    // Main Wings — bright silver-gray (#cbd5e1) with crisp outline
-    ctx.fillStyle = '#cbd5e1';
-    ctx.fillRect(-14, -46, 28, 92);
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fillRect(7, -44, 6, 88);
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillRect(-14, -46, 5, 92);
-    ctx.strokeStyle = '#334155';
+    // Wing leading-edge bright highlight & trailing-edge dark flap shadow
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.65)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(13, -10);
+    ctx.lineTo(8, -45);
+    ctx.moveTo(13, 10);
+    ctx.lineTo(8, 45);
+    ctx.stroke();
+
+    // Trailing aileron / flap seams & structural wing panel ribs
+    ctx.strokeStyle = 'rgba(51, 65, 85, 0.45)';
     ctx.lineWidth = 1;
-    ctx.strokeRect(-14, -46, 28, 92);
-
-    // Tail stabilizer wings
-    ctx.fillStyle = '#cbd5e1';
-    ctx.fillRect(-46, -18, 14, 36);
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fillRect(-36, -16, 4, 32);
-    ctx.strokeRect(-46, -18, 14, 36);
-
-    // Fuselage body (#cbd5e1 silver-gray)
-    ctx.fillStyle = '#cbd5e1';
-    ctx.fillRect(-48, -9, 96, 18);
-    ctx.fillStyle = '#f1f5f9';
-    ctx.fillRect(-38, -6, 78, 5);
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillRect(-48, 5, 92, 4);
-    ctx.strokeRect(-48, -9, 96, 18);
-
-    // Engine cowling nose
-    ctx.fillStyle = '#334155';
-    ctx.fillRect(42, -8, 10, 16);
-    // Twin propeller blades
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(52, -16, 3, 32);
-    ctx.fillStyle = '#dc2626';
-    ctx.fillRect(52, -16, 3, 4);
-    ctx.fillRect(52, 12, 3, 4);
-
-    // Cockpit canopy glass
-    ctx.fillStyle = '#1e3a5f';
-    ctx.fillRect(2, -5, 18, 10);
-    ctx.fillStyle = '#93c5fd';
-    ctx.fillRect(6, -3, 7, 3);
-
-    // Vivid Red Roundel insignia on both silver-gray wings
-    ctx.fillStyle = '#dc2626';
     ctx.beginPath();
-    ctx.arc(-1, -28, 8, 0, Math.PI * 2);
-    ctx.arc(-1, 28, 8, 0, Math.PI * 2);
+    ctx.moveTo(-9, -43);
+    ctx.lineTo(-9, -11);
+    ctx.moveTo(-9, 11);
+    ctx.lineTo(-9, 43);
+    ctx.moveTo(-12, -24);
+    ctx.lineTo(10, -24);
+    ctx.moveTo(-12, 24);
+    ctx.lineTo(10, 24);
+    ctx.stroke();
+
+    // Crisp wing contour
+    ctx.strokeStyle = '#273445';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(14, -9);
+    ctx.lineTo(8, -46);
+    ctx.quadraticCurveTo(0, -49, -8, -46);
+    ctx.lineTo(-15, -9);
+    ctx.lineTo(-15, 9);
+    ctx.lineTo(-8, 46);
+    ctx.quadraticCurveTo(0, 49, 8, 46);
+    ctx.lineTo(14, 9);
+    ctx.closePath();
+    ctx.stroke();
+
+    // Tail horizontal stabilizer wings
+    const tailGrad = ctx.createLinearGradient(0, -18, 0, 18);
+    tailGrad.addColorStop(0, '#e2e8f0');
+    tailGrad.addColorStop(0.55, '#cbd5e1');
+    tailGrad.addColorStop(1, '#8595a8');
+    ctx.fillStyle = tailGrad;
+    ctx.beginPath();
+    ctx.moveTo(-32, -5);
+    ctx.lineTo(-36, -18);
+    ctx.lineTo(-45, -17);
+    ctx.lineTo(-47, -5);
+    ctx.lineTo(-47, 5);
+    ctx.lineTo(-45, 17);
+    ctx.lineTo(-36, 18);
+    ctx.lineTo(-32, 5);
+    ctx.closePath();
     ctx.fill();
-    ctx.fillStyle = '#f87171';
-    ctx.fillRect(-3, -30, 3, 3);
-    ctx.fillRect(-3, 26, 3, 3);
+    ctx.strokeStyle = '#273445';
+    ctx.lineWidth = 1.15;
+    ctx.stroke();
+
+    // Cylindrical tapered fuselage with top-to-bottom specular highlight-to-shadow gradient
+    const fuseGrad = ctx.createLinearGradient(0, -10, 0, 10);
+    fuseGrad.addColorStop(0, '#f8fafc');
+    fuseGrad.addColorStop(0.28, '#e2e8f0');
+    fuseGrad.addColorStop(0.62, '#aebcc9');
+    fuseGrad.addColorStop(1, '#5d6b7c');
+    ctx.fillStyle = fuseGrad;
+    ctx.beginPath();
+    ctx.moveTo(45, -7);
+    ctx.quadraticCurveTo(22, -10.5, -14, -8.5);
+    ctx.lineTo(-48, -4.5);
+    ctx.lineTo(-48, 4.5);
+    ctx.lineTo(-14, 8.5);
+    ctx.quadraticCurveTo(22, 10.5, 45, 7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#273445';
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    // Fuselage panel rings & subtle dorsal spine highlight
+    ctx.strokeStyle = 'rgba(51, 65, 85, 0.35)';
+    ctx.lineWidth = 0.9;
+    for (const rx of [-32, -18, -2, 28]) {
+      ctx.beginPath();
+      ctx.moveTo(rx, -7.5);
+      ctx.lineTo(rx, 7.5);
+      ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+    ctx.fillRect(-36, -5.2, 66, 2.2);
+
+    // Vertical tail fin ridge + slight side shadow
+    ctx.fillStyle = '#94a3b8';
+    fillRoundedRect(ctx, -47, -2, 15, 4, 1.5);
+    ctx.fillStyle = '#f1f5f9';
+    ctx.fillRect(-45, -1.3, 12, 1.4);
+
+    // Dark armored radial engine cowling nose
+    const cowlGrad = ctx.createLinearGradient(0, -8, 0, 8);
+    cowlGrad.addColorStop(0, '#475569');
+    cowlGrad.addColorStop(0.45, '#1e293b');
+    cowlGrad.addColorStop(1, '#0f172a');
+    ctx.fillStyle = cowlGrad;
+    fillRoundedRect(ctx, 40, -7.5, 11, 15, 3);
+    ctx.strokeStyle = '#090d14';
+    ctx.lineWidth = 1.1;
+    strokeRoundedRect(ctx, 40, -7.5, 11, 15, 3);
+
+    // Nose spinner cone + propeller blades & subtle idle shimmer arc
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(53, 0, 2.2, 17, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#cbd5e1';
+    fillRoundedRect(ctx, 51.5, -16, 2.8, 32, 1.2);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(51.5, -16, 2.8, 3.8);
+    ctx.fillRect(51.5, 12.2, 2.8, 3.8);
+    ctx.fillStyle = '#64748b';
+    ctx.beginPath();
+    ctx.arc(52.5, 0, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f1f5f9';
+    ctx.beginPath();
+    ctx.arc(52.2, -1, 1.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Framed teardrop glazed cockpit canopy with curved sky reflection
+    const glassGrad = ctx.createLinearGradient(2, -5.5, 22, 5.5);
+    glassGrad.addColorStop(0, '#38bdf8');
+    glassGrad.addColorStop(0.35, '#1d4ed8');
+    glassGrad.addColorStop(0.75, '#172554');
+    glassGrad.addColorStop(1, '#0c1836');
+    ctx.fillStyle = glassGrad;
+    fillRoundedRect(ctx, 1, -5.2, 21, 10.4, 4.5);
+    // Crisp specular glass streak
+    ctx.fillStyle = 'rgba(224, 242, 254, 0.72)';
+    fillRoundedRect(ctx, 4.5, -3.5, 11, 2.4, 1.2);
+    // Metal canopy frame ribs
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1.1;
+    strokeRoundedRect(ctx, 1, -5.2, 21, 10.4, 4.5);
+    ctx.beginPath();
+    ctx.moveTo(9, -5);
+    ctx.lineTo(9, 5);
+    ctx.moveTo(16, -4.8);
+    ctx.lineTo(16, 4.8);
+    ctx.stroke();
+
+    // Vivid Japanese Hinomaru red wing roundels + smaller fuselage insignia with subtle curved highlight
+    const drawRoundel = (rx: number, ry: number, rad: number) => {
+      ctx.fillStyle = '#b91c1c';
+      ctx.beginPath();
+      ctx.arc(rx, ry, rad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#dc2626';
+      ctx.beginPath();
+      ctx.arc(rx - 0.5, ry - 0.5, rad * 0.86, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(254, 202, 202, 0.42)';
+      ctx.beginPath();
+      ctx.ellipse(rx - rad * 0.28, ry - rad * 0.3, rad * 0.34, rad * 0.2, -0.4, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    drawRoundel(-1, -29, 8.2);
+    drawRoundel(-1, 29, 8.2);
+    drawRoundel(-25, 0, 4.2);
 
     // Armed explosive satchel blinking on fuselage
     if (a.state === 'armed') {
       const blink = Math.floor(time * 14) % 2 === 0;
       ctx.fillStyle = '#78350f';
-      ctx.fillRect(-8, -6, 12, 12);
+      fillRoundedRect(ctx, -9, -6, 13, 12, 2);
+      ctx.strokeStyle = '#291506';
+      ctx.lineWidth = 1;
+      strokeRoundedRect(ctx, -9, -6, 13, 12, 2);
       ctx.fillStyle = blink ? '#ef4444' : '#fde047';
-      ctx.fillRect(-5, -3, 6, 6);
+      ctx.fillRect(-5.5, -3, 6, 6);
     }
 
     ctx.restore();
@@ -4218,7 +5119,7 @@ export class GameRenderer {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
       ctx.fillRect(a.x - 36, a.y - 57, 72, 18);
       ctx.font = 'bold 12px monospace';
       ctx.textAlign = 'center';
@@ -4231,96 +5132,183 @@ export class GameRenderer {
   private drawBarrel(ctx: CanvasRenderingContext2D, b: Barrel, time: number): void {
     const x = Math.round(b.x);
     const y = Math.round(b.y);
+    const r = b.radius;
     ctx.save();
 
-    // Soft elliptical contact shadow
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.28)';
-    ctx.beginPath();
-    ctx.ellipse(x, y + 5, b.radius * 0.95, b.radius * 0.58, 0, 0, Math.PI * 2);
-    ctx.fill();
+    // 1. Unified bottom-right elliptical cast shadow grounding the steel drum
+    drawGroundShadowEllipse(ctx, x, y + 2, r * 1.02, r * 0.72, 4.5, 5.5, 0.36);
 
     const ignitingFlash = b.state === 'igniting' && Math.floor(time * 24) % 2 === 0;
 
-    // Crimson fuel drum circle + crisp outline
-    ctx.fillStyle = ignitingFlash ? '#fef08a' : '#dc2626';
+    // 2. 2.5D upright cylindrical drum lower wall thickness (gives clear standing height!)
+    const sideGrad = ctx.createLinearGradient(x - r, y, x + r, y);
+    if (ignitingFlash) {
+      sideGrad.addColorStop(0, '#fef9c3');
+      sideGrad.addColorStop(1, '#facc15');
+    } else {
+      sideGrad.addColorStop(0, '#b91c1c');
+      sideGrad.addColorStop(0.35, '#991b1b');
+      sideGrad.addColorStop(1, '#580d0d');
+    }
+    ctx.fillStyle = sideGrad;
     ctx.beginPath();
-    ctx.arc(x, y, b.radius, 0, Math.PI * 2);
+    ctx.ellipse(x, y + 3.2, r, r * 0.88, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#450a0a';
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#380808';
+    ctx.lineWidth = 1.4;
     ctx.stroke();
 
-    ctx.fillStyle = ignitingFlash ? '#ffffff' : '#ef4444';
+    // Metallic rolled-steel reinforcement hoop stripe along cylinder belly
+    if (!ignitingFlash) {
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.75)';
+      ctx.lineWidth = 2.1;
+      ctx.beginPath();
+      ctx.ellipse(x, y + 3.5, r - 0.8, r * 0.78, 0, 0.15, Math.PI - 0.15);
+      ctx.stroke();
+    }
+
+    // 3. Raised circular drum top lid (offset slightly upward for 2.5D perspective)
+    const lidY = y - 2.2;
+    const lidGrad = ctx.createRadialGradient(x - r * 0.35, lidY - r * 0.35, 1, x, lidY, r);
+    if (ignitingFlash) {
+      lidGrad.addColorStop(0, '#ffffff');
+      lidGrad.addColorStop(1, '#fde047');
+    } else {
+      lidGrad.addColorStop(0, '#f87171');
+      lidGrad.addColorStop(0.55, '#dc2626');
+      lidGrad.addColorStop(1, '#991b1b');
+    }
+    ctx.fillStyle = lidGrad;
     ctx.beginPath();
-    ctx.arc(x - 1, y - 1, b.radius - 3, 0, Math.PI * 2);
+    ctx.ellipse(x, lidY, r * 0.96, r * 0.84, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Yellow hazard band / cap dot
-    ctx.fillStyle = '#fde047';
-    ctx.fillRect(x - 5, y - 2, 10, 4);
-    ctx.fillStyle = '#7f1d1d';
-    ctx.fillRect(x - 2, y - 6, 4, 3);
+    // Raised crimped steel rim around lid + top-left specular crescent highlight
+    ctx.strokeStyle = ignitingFlash ? '#ca8a04' : '#580d0d';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(254, 226, 226, 0.62)';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.ellipse(x, lidY, r * 0.8, r * 0.68, 0, Math.PI * 1.05, Math.PI * 1.85);
+    ctx.stroke();
+
+    // Vivid yellow hazard ring & crisp hazard exclamation emblem on top lid
+    if (!ignitingFlash) {
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(x, lidY, r * 0.56, r * 0.48, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Tiny recessed steel bung cap (upper-right) & hazard mark center
+      ctx.fillStyle = '#450a0a';
+      ctx.beginPath();
+      ctx.arc(x + r * 0.34, lidY - r * 0.25, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#94a3b8';
+      ctx.beginPath();
+      ctx.arc(x + r * 0.32, lidY - r * 0.27, 1, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Bold hazard "!" icon
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(x - 1, lidY - 3.6, 2.1, 4.4);
+      ctx.fillRect(x - 1, lidY + 1.8, 2.1, 1.8);
+    }
 
     // Sputtering fuse spark when ignited via E
     if (b.state === 'igniting') {
       ctx.fillStyle = ignitingFlash ? '#ffffff' : '#f97316';
-      ctx.fillRect(x - 2, y - b.radius - 5, 4, 4);
+      ctx.beginPath();
+      ctx.arc(x, lidY - r - 2, 3.5, 0, Math.PI * 2);
+      ctx.fill();
       ctx.font = 'bold 10px monospace';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#fef08a';
-      ctx.fillText(`${Math.max(0, b.igniteTimer).toFixed(1)}s`, x, y - b.radius - 8);
+      ctx.fillText(`${Math.max(0, b.igniteTimer).toFixed(1)}s`, x, lidY - r - 7);
     }
 
     ctx.restore();
   }
 
   private drawDownedEnemy(ctx: CanvasRenderingContext2D, e: Enemy): void {
+    const x = Math.round(e.x);
+    const y = Math.round(e.y);
     ctx.save();
-    ctx.translate(Math.round(e.x), Math.round(e.y));
+    ctx.globalAlpha = 0.8;
+
+    // Ground contact shadow beneath fallen soldier
+    drawGroundShadowEllipse(ctx, x, y, 13.5, 8.5, 2.5, 3, 0.28);
+
+    ctx.translate(x, y);
     ctx.rotate(e.angle + 0.45);
-    ctx.globalAlpha = 0.78;
 
     // Subtle dark crimson pool beneath gunfire/blast casualties
     if (!e.assassinated) {
-      ctx.fillStyle = 'rgba(127, 29, 29, 0.55)';
+      ctx.fillStyle = 'rgba(127, 29, 29, 0.56)';
       ctx.beginPath();
-      ctx.ellipse(-2, 1, 13, 8, 0.2, 0, Math.PI * 2);
+      ctx.ellipse(-2, 1.5, 13.5, 8.2, 0.2, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Slumped low-saturation boots & legs
-    ctx.fillStyle = '#262d36';
-    ctx.fillRect(-14, -5, 6, 4);
-    ctx.fillRect(-13, 2, 6, 4);
+    // Slumped dark military boots & legs
+    ctx.fillStyle = '#1b222c';
+    ctx.beginPath();
+    ctx.ellipse(-12.5, -3.5, 4.2, 2.3, -0.2, 0, Math.PI * 2);
+    ctx.ellipse(-11.5, 3.6, 4.2, 2.3, 0.25, 0, Math.PI * 2);
+    ctx.fill();
 
-    // Low-saturation fallen torso silhouette per soldier class
-    if (e.kind === 'gunner') {
-      ctx.fillStyle = '#5c4b2b';
-      ctx.fillRect(-9, -8, 19, 16);
+    // Low-saturation rounded slumped torso silhouette per soldier class
+    const isGunner = e.kind === 'gunner';
+    const torsoColor =
+      isGunner
+        ? '#5c4b2b'
+        : e.kind === 'officer'
+          ? '#615133'
+          : e.kind === 'grenadier'
+            ? '#3e4d30'
+            : e.kind === 'sapper'
+              ? '#6e4526'
+              : '#685834';
+    const torsoH = isGunner ? 16 : 13;
+    ctx.fillStyle = torsoColor;
+    fillRoundedRect(ctx, -9, -torsoH / 2, 18.5, torsoH, 5);
+    ctx.strokeStyle = '#151b24';
+    ctx.lineWidth = 1;
+    strokeRoundedRect(ctx, -9, -torsoH / 2, 18.5, torsoH, 5);
+
+    if (isGunner) {
       ctx.fillStyle = '#3d321c';
-      ctx.fillRect(-12, -6, 5, 12);
+      fillRoundedRect(ctx, -12, -5.5, 4.5, 11, 2);
     } else if (e.kind === 'officer') {
-      ctx.fillStyle = '#615133';
-      ctx.fillRect(-9, -6, 18, 12);
       // Desaturated dark-red collar tabs remain subtly recognizable
       ctx.fillStyle = '#991b1b';
-      ctx.fillRect(1, -5, 4, 2);
-      ctx.fillRect(1, 3, 4, 2);
+      ctx.fillRect(1.5, -4.8, 3.8, 2.2);
+      ctx.fillRect(1.5, 2.6, 3.8, 2.2);
     } else if (e.kind === 'grenadier') {
-      ctx.fillStyle = '#3f4d34';
-      ctx.fillRect(-9, -6, 18, 12);
       ctx.fillStyle = '#57432a';
-      ctx.fillRect(-11, -5, 4, 10);
-    } else {
-      ctx.fillStyle = '#665734';
-      ctx.fillRect(-9, -6, 18, 12);
+      fillRoundedRect(ctx, -11.5, -4.8, 4, 9.6, 1.6);
     }
 
-    // Fallen steel helmet / cap & dropped dark weapon silhouette beside body
-    ctx.fillStyle = '#3b372c';
-    ctx.fillRect(5, -4, 7, 8);
-    ctx.fillStyle = '#242b35';
-    ctx.fillRect(-2, 8, 14, 2);
+    // Fallen rounded steel helmet / cap with subtle highlight
+    ctx.fillStyle = '#3f3a2c';
+    ctx.beginPath();
+    ctx.arc(8.5, -0.5, 5.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#171a20';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(203, 213, 225, 0.22)';
+    ctx.beginPath();
+    ctx.arc(7.2, -1.8, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Dropped rifle / weapon lying beside body
+    ctx.fillStyle = '#4a321c';
+    fillRoundedRect(ctx, -4, 8.2, 7.5, 2.4, 1);
+    ctx.fillStyle = '#202733';
+    fillRoundedRect(ctx, 2, 8.5, 11, 1.9, 0.8);
 
     ctx.restore();
   }
@@ -4364,240 +5352,549 @@ export class GameRenderer {
       ctx.restore();
     }
 
+    // Unified world-space bottom-right grounding shadow (drawn BEFORE rotation)
+    drawGroundShadowEllipse(
+      ctx,
+      x,
+      y,
+      isGunner ? e.radius * 1.12 : e.radius * 0.96,
+      isGunner ? e.radius * 0.82 : e.radius * 0.72,
+      4.2,
+      5.2,
+      0.34
+    );
+
     ctx.save();
     ctx.translate(x, y);
-    ctx.rotate(e.angle);
+    const stride = Math.sin(e.stepTimer) * 3.1;
+    const walkSway = Math.sin(e.stepTimer) * 0.04;
+    ctx.rotate(e.angle + walkSway);
 
-    // Soft elliptical contact shadow under enemy feet
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.28)';
+    const recoil = e.muzzleFlash > 0 ? 2.8 : 0;
+
+    // Alternating rounded dark leather military boots
+    const bootY = isGunner ? 8.6 : 7.0;
+    ctx.fillStyle = '#151c28';
     ctx.beginPath();
-    ctx.ellipse(0, 4, e.radius * 0.95, e.radius * 0.62, 0, 0, Math.PI * 2);
+    ctx.ellipse(-2.5 + stride, -bootY, 4.2, 2.3, 0, 0, Math.PI * 2);
+    ctx.ellipse(-2.5 - stride, bootY, 4.2, 2.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#334155';
+    ctx.beginPath();
+    ctx.ellipse(-1.0 + stride, -bootY - 0.3, 1.7, 0.9, 0, 0, Math.PI * 2);
+    ctx.ellipse(-1.0 - stride, bootY - 0.3, 1.7, 0.9, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Animated pixel boots
-    const stride = Math.sin(e.stepTimer) * 3;
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(-4 + stride, -9, 6, 4);
-    ctx.fillRect(-4 - stride, 5, 6, 4);
-
-    // Class-specific backpacks / gear behind torso
+    // Class-specific rear backpacks / slung katana / field gear behind shoulders
     if (isGunner) {
-      ctx.fillStyle = flashing ? '#ffffff' : '#78350f';
-      ctx.fillRect(-14, -9, 7, 18);
+      // Heavy steel ammo box backpack with brass cartridge feed
+      ctx.fillStyle = flashing ? '#ffffff' : '#573619';
+      fillRoundedRect(ctx, -14.2, -9.2, 7.2, 18.4, 2.5);
       if (!flashing) {
-        ctx.fillStyle = '#92400e';
-        ctx.fillRect(-13, -7, 4, 14);
-        ctx.fillStyle = '#fde047';
-        ctx.fillRect(-12, -5, 2, 10);
-      }
-    } else if (isSapper) {
-      // Heavy red-orange TNT demolition satchel pack on sapper's back!
-      ctx.fillStyle = flashing ? '#ffffff' : '#b91c1c';
-      ctx.fillRect(-14, -8, 8, 16);
-      if (!flashing) {
-        ctx.fillStyle = '#f97316';
-        ctx.fillRect(-13, -6, 6, 12);
-        ctx.fillStyle = '#fef08a';
-        ctx.fillRect(-12, -4, 4, 3);
-        ctx.fillRect(-12, 1, 4, 3);
-      }
-    } else if (isGrenadier) {
-      ctx.fillStyle = flashing ? '#ffffff' : '#78350f';
-      ctx.fillRect(-13, -8, 7, 16);
-      if (!flashing) {
-        ctx.fillStyle = '#4d7c0f';
-        ctx.fillRect(-12, -6, 3, 4);
-        ctx.fillRect(-12, 2, 3, 4);
-        ctx.fillStyle = '#bef264';
-        ctx.fillRect(-12, -5, 1, 2);
-        ctx.fillRect(-12, 3, 1, 2);
-      }
-    } else if (isOfficer) {
-      ctx.fillStyle = flashing ? '#ffffff' : '#e2e8f0';
-      ctx.fillRect(-13, -12, 16, 2);
-      if (!flashing) {
+        ctx.fillStyle = '#784c24';
+        fillRoundedRect(ctx, -13.2, -7.8, 4.6, 15.6, 1.6);
+        ctx.strokeStyle = '#1c140c';
+        ctx.lineWidth = 1;
+        strokeRoundedRect(ctx, -14.2, -9.2, 7.2, 18.4, 2.5);
+        // Brass belt rounds visible along pack
         ctx.fillStyle = '#facc15';
-        ctx.fillRect(1, -13, 2, 4);
-        ctx.fillStyle = '#dc2626';
-        ctx.fillRect(3, -12, 4, 2);
+        for (let by = -5.5; by <= 5.5; by += 2.8) {
+          ctx.fillRect(-11.8, by, 2.4, 1.4);
+        }
       }
-    }
-
-    // Torso & shoulders — high-contrast distinct silhouettes per enemy class
-    if (flashing) {
-      ctx.fillStyle = '#ffffff';
-    } else if (isGunner) {
-      ctx.fillStyle = '#d97706'; // Heavy vivid ochre armor
-    } else if (isOfficer) {
-      ctx.fillStyle = '#d97706'; // Command ochre coat
-    } else if (isBayonet) {
-      ctx.fillStyle = '#dc2626'; // Crimson-accented assault bayonet trooper
     } else if (isSapper) {
-      ctx.fillStyle = '#ea580c'; // Demolition orange-ochre sapper coat
-    } else if (isGrenadier) {
-      ctx.fillStyle = '#4d7c0f'; // Crisp olive-green tactical vest
-    } else {
-      ctx.fillStyle = '#eab308'; // Bright infantry yellow-ochre
-    }
-    const tx = isGunner ? -9 : -7;
-    const ty = isGunner ? -13 : -10;
-    const tw = isGunner ? 17 : 13;
-    const th = isGunner ? 26 : 20;
-    ctx.fillRect(tx, ty, tw, th);
-    if (!flashing) {
-      ctx.strokeStyle = '#1e293b';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(tx, ty, tw, th);
-    }
-
-    // Shoulder / vest / rank details
-    if (!flashing) {
-      if (isGunner) {
-        ctx.fillStyle = '#f59e0b';
-        ctx.fillRect(-6, -11, 7, 22);
-        ctx.fillStyle = '#fef08a';
-        ctx.fillRect(-5, -8, 2, 2);
-        ctx.fillRect(-3, -4, 2, 2);
-        ctx.fillRect(-1, 0, 2, 2);
-        ctx.fillRect(1, 4, 2, 2);
-        ctx.fillRect(3, 8, 2, 2);
-      } else if (isOfficer) {
-        // Cross-belt & unmistakable bright RED COLLAR TABS (红领章)
-        ctx.fillStyle = '#78350f';
-        ctx.fillRect(-5, -8, 3, 16);
-        ctx.fillStyle = '#ef4444';
-        ctx.fillRect(1, -8, 5, 4);
-        ctx.fillRect(1, 4, 5, 4);
-        ctx.fillStyle = '#fde047';
-        ctx.fillRect(3, -7, 1, 2);
-        ctx.fillRect(3, 5, 1, 2);
-      } else if (isBayonet) {
-        // White assault cross-sash across chest
-        ctx.fillStyle = '#fef2f2';
-        ctx.fillRect(-4, -8, 4, 16);
-        ctx.fillStyle = '#eab308';
-        ctx.fillRect(-6, -9, 3, 18);
-      } else if (isSapper) {
-        ctx.fillStyle = '#fde047';
-        ctx.fillRect(-4, -7, 5, 14);
-      } else if (isGrenadier) {
-        ctx.fillStyle = '#92400e';
-        ctx.fillRect(-5, -9, 9, 4);
-        ctx.fillRect(-5, 5, 9, 4);
-        ctx.fillStyle = '#84cc16';
-        ctx.fillRect(-4, -4, 6, 8);
-      } else {
-        ctx.fillStyle = '#fde047';
-        ctx.fillRect(-5, -8, 6, 16);
-      }
-    }
-
-    // Weapon silhouette per class
-    ctx.fillStyle = flashing ? '#ffffff' : '#1e293b';
-    if (isGunner) {
-      ctx.fillRect(4, 1, 21, 5);
-      ctx.fillStyle = flashing ? '#ffffff' : '#475569';
-      ctx.fillRect(10, -3, 6, 4);
-      ctx.fillRect(19, -2, 3, 11);
-    } else if (isOfficer) {
-      ctx.fillRect(5, 2, 12, 3);
-      ctx.fillStyle = flashing ? '#ffffff' : '#475569';
-      ctx.fillRect(11, 1, 5, 2);
-    } else if (isBayonet) {
-      // Long rifle + gleaming silver fixed bayonet blade!
-      ctx.fillRect(4, 2, 16, 3);
-      ctx.fillStyle = flashing ? '#ffffff' : '#78350f';
-      ctx.fillRect(-1, 2, 7, 3);
-      ctx.fillStyle = '#f8fafc';
-      ctx.fillRect(19, 2, 11, 2);
-      ctx.fillStyle = '#e2e8f0';
-      ctx.fillRect(28, 2, 3, 1);
-    } else if (isSapper) {
-      // Held demolition bundle charge in hands
-      ctx.fillStyle = flashing ? '#ffffff' : '#dc2626';
-      ctx.fillRect(5, -3, 9, 7);
-      if (!flashing) {
-        ctx.fillStyle = '#fef08a';
-        ctx.fillRect(8, -1, 3, 3);
-      }
-    } else if (isGrenadier) {
-      ctx.fillRect(4, 3, 13, 3);
-      ctx.fillStyle = flashing ? '#ffffff' : '#78350f';
-      ctx.fillRect(0, 3, 6, 3);
-      if (!flashing) {
-        ctx.fillStyle = '#65a30d';
-        ctx.fillRect(5, -7, 4, 5);
-        ctx.fillStyle = '#ef4444';
-        ctx.fillRect(8, -6, 2, 2);
-      }
-    } else {
-      ctx.fillRect(4, 2, 18, 3);
-      ctx.fillStyle = flashing ? '#ffffff' : '#78350f';
-      ctx.fillRect(-1, 2, 8, 3);
-    }
-
-    // Muzzle flash
-    if (e.muzzleFlash > 0) {
-      const muzzleX = isGunner ? 25 : isOfficer ? 17 : 21;
-      ctx.fillStyle = '#fef08a';
-      ctx.fillRect(muzzleX, 0, 8, 6);
-      ctx.fillStyle = '#f97316';
-      ctx.fillRect(muzzleX + 4, 1, 6, 4);
-    }
-
-    // Headgear (pure white during hit-flash frame!)
-    if (isOfficer) {
-      ctx.fillStyle = flashing ? '#ffffff' : '#92400e';
-      ctx.beginPath();
-      ctx.arc(1, 0, 6.8, 0, Math.PI * 2);
-      ctx.fill();
-      if (!flashing) {
-        ctx.fillStyle = '#fde047';
-        ctx.fillRect(2, -5, 2, 10);
-        ctx.fillStyle = '#ef4444';
-        ctx.fillRect(4, -1, 2, 2);
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(5, -5, 3, 10);
-      }
-    } else if (isBayonet) {
+      // Heavy red-orange TNT demolition satchel pack on sapper's back
       ctx.fillStyle = flashing ? '#ffffff' : '#991b1b';
-      ctx.beginPath();
-      ctx.arc(1, 0, 6.5, 0, Math.PI * 2);
-      ctx.fill();
+      fillRoundedRect(ctx, -14.2, -8.2, 7.8, 16.4, 2.6);
       if (!flashing) {
-        // White assault headband
-        ctx.fillStyle = '#f8fafc';
-        ctx.fillRect(2, -5, 3, 10);
-        ctx.fillStyle = '#ef4444';
-        ctx.fillRect(3, -1, 2, 2);
-      }
-    } else if (isSapper) {
-      ctx.fillStyle = flashing ? '#ffffff' : '#c2410c';
-      ctx.beginPath();
-      ctx.arc(1, 0, 6.5, 0, Math.PI * 2);
-      ctx.fill();
-      if (!flashing) {
-        ctx.fillStyle = '#fde047';
-        ctx.fillRect(2, -4, 4, 8);
+        ctx.fillStyle = '#ea580c';
+        fillRoundedRect(ctx, -13.0, -6.8, 5.5, 13.6, 1.8);
+        ctx.strokeStyle = '#290d07';
+        ctx.lineWidth = 1;
+        strokeRoundedRect(ctx, -14.2, -8.2, 7.8, 16.4, 2.6);
+        // Bound dynamite bands
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(-12.5, -4.5, 4.5, 2.2);
+        ctx.fillRect(-12.5, 2.2, 4.5, 2.2);
       }
     } else if (isGrenadier) {
-      ctx.fillStyle = flashing ? '#ffffff' : '#3f6212';
-      ctx.beginPath();
-      ctx.arc(1, 0, 6.6, 0, Math.PI * 2);
-      ctx.fill();
+      // Field pack with 2 unmistakable green cylindrical grenades clipped on sides
+      ctx.fillStyle = flashing ? '#ffffff' : '#5e4326';
+      fillRoundedRect(ctx, -13.0, -8.2, 6.6, 16.4, 2.4);
       if (!flashing) {
-        ctx.fillStyle = '#78350f';
-        ctx.fillRect(-2, -5, 4, 10);
-        ctx.fillStyle = '#65a30d';
-        ctx.fillRect(3, -4, 4, 8);
+        ctx.strokeStyle = '#1c140c';
+        ctx.lineWidth = 1;
+        strokeRoundedRect(ctx, -13.0, -8.2, 6.6, 16.4, 2.4);
+        // Left & right side-mounted grenades
+        ctx.fillStyle = '#4d7c0f';
+        fillRoundedRect(ctx, -12.0, -7.2, 4.2, 5.2, 1.8);
+        fillRoundedRect(ctx, -12.0, 2.0, 4.2, 5.2, 1.8);
+        ctx.fillStyle = '#bef264';
+        ctx.fillRect(-11.4, -6.2, 1.5, 3.0);
+        ctx.fillRect(-11.4, 3.0, 1.5, 3.0);
+      }
+    } else if (isOfficer) {
+      // Slung officer katana scabbard + gold tsuba + wrapped hilt on left hip
+      ctx.fillStyle = flashing ? '#ffffff' : '#334155';
+      fillRoundedRect(ctx, -14.5, -12.6, 17.5, 2.5, 1.1);
+      if (!flashing) {
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillRect(-13.5, -12.1, 14.5, 0.8);
+        // Gold guard (tsuba) & red-wrapped hilt
+        ctx.fillStyle = '#facc15';
+        fillRoundedRect(ctx, 1.2, -13.8, 2.2, 4.8, 0.8);
+        ctx.fillStyle = '#b91c1c';
+        fillRoundedRect(ctx, 3.2, -12.5, 4.8, 2.3, 0.9);
       }
     } else {
-      ctx.fillStyle = flashing ? '#ffffff' : isGunner ? '#b45309' : '#ca8a04';
+      // Standard IJA khaki canvas rucksack & rolled blanket behind infantry/bayonet
+      ctx.fillStyle = flashing ? '#ffffff' : '#736038';
+      fillRoundedRect(ctx, -11.5, -6.5, 5.2, 13.0, 2.2);
+      if (!flashing) {
+        ctx.strokeStyle = '#241d11';
+        ctx.lineWidth = 0.9;
+        strokeRoundedRect(ctx, -11.5, -6.5, 5.2, 13.0, 2.2);
+        ctx.fillStyle = '#998250';
+        ctx.fillRect(-10.4, -5.0, 2.2, 10.0);
+      }
+    }
+
+    // Layered 2.5D rounded shoulders & torso (IJA earthy khaki-ochre / olive-tan / deep brown)
+    const tx = isGunner ? -8.8 : -7.2;
+    const ty = isGunner ? -13.0 : -10.2;
+    const tw = isGunner ? 16.4 : 13.4;
+    const th = isGunner ? 26.0 : 20.4;
+    const tr = isGunner ? 6.5 : 5.4;
+
+    const baseFill = flashing
+      ? '#ffffff'
+      : isGunner
+        ? '#b87624' // Heavy khaki-bronze armored tunic
+        : isOfficer
+          ? '#8c7238' // Tailored IJA officer olive-brown coat
+          : isBayonet
+            ? '#b33828' // Assault crimson-accented khaki coat
+            : isSapper
+              ? '#b86222' // Demolition ochre-brown coat
+              : isGrenadier
+                ? '#4f6b30' // Tactical olive-green coat
+                : '#b5993b'; // Classic IJA khaki-ochre infantry tunic
+
+    ctx.fillStyle = baseFill;
+    fillRoundedRect(ctx, tx, ty, tw, th, tr);
+
+    if (!flashing) {
+      // Top-left moonlit shoulder lit face
+      const litColor = isGunner
+        ? '#e3a64c'
+        : isOfficer
+          ? '#ba9e5b'
+          : isBayonet
+            ? '#e0634f'
+            : isSapper
+              ? '#e39049'
+              : isGrenadier
+                ? '#7ea14c'
+                : '#dfd078';
+      ctx.fillStyle = litColor;
       ctx.beginPath();
-      ctx.arc(1, 0, isGunner ? 7.8 : 6.5, 0, Math.PI * 2);
+      ctx.ellipse(-1.4, ty + th * 0.27, tw * 0.34, th * 0.24, -0.15, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = flashing ? '#f8fafc' : isGunner ? '#d97706' : '#facc15';
-      ctx.fillRect(3, -4, 4, 8);
+
+      // Bottom-right shaded side
+      const shadeColor = isGunner
+        ? '#734510'
+        : isOfficer
+          ? '#52411c'
+          : isBayonet
+            ? '#701a14'
+            : isSapper
+              ? '#70380e'
+              : isGrenadier
+                ? '#2f4219'
+                : '#6e5a1d';
+      ctx.fillStyle = shadeColor;
+      fillRoundedRect(ctx, tx + 0.8, ty + th * 0.62, tw - 1.6, th * 0.36, 3.2);
+
+      // Crisp dark military contour
+      ctx.strokeStyle = '#141923';
+      ctx.lineWidth = 1.2;
+      strokeRoundedRect(ctx, tx, ty, tw, th, tr);
+
+      // Class-specific webbing, cross-straps, collar tabs & sashes
+      if (isGunner) {
+        // Armored shoulder plates + diagonal brass ammo bandolier
+        ctx.strokeStyle = '#452811';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(-5, -10);
+        ctx.lineTo(4, 10);
+        ctx.stroke();
+        ctx.fillStyle = '#fde047';
+        for (let i = -2; i <= 2; i++) {
+          ctx.fillRect(-1.5 + i * 1.9, i * 4.0 - 1, 2.2, 1.8);
+        }
+      } else if (isOfficer) {
+        // Sam Browne leather cross-belt + unmistakable RED COLLAR TABS (红领章) with gold pip
+        ctx.strokeStyle = '#4a2b13';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(-4.5, -8.5);
+        ctx.lineTo(3.5, 8.5);
+        ctx.stroke();
+        ctx.fillStyle = '#ef4444';
+        fillRoundedRect(ctx, 0.8, -8.0, 4.8, 3.6, 1);
+        fillRoundedRect(ctx, 0.8, 4.4, 4.8, 3.6, 1);
+        ctx.fillStyle = '#fde047';
+        ctx.fillRect(2.6, -6.8, 1.6, 1.3);
+        ctx.fillRect(2.6, 5.5, 1.6, 1.3);
+      } else if (isBayonet) {
+        // Bold white assault cross-sash & ochre shoulder trim
+        ctx.strokeStyle = '#fef2f2';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(-4.5, -8.5);
+        ctx.lineTo(4.0, 8.5);
+        ctx.stroke();
+        ctx.strokeStyle = '#eab308';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(-5.8, -8.2);
+        ctx.lineTo(-5.8, 8.2);
+        ctx.stroke();
+      } else if (isSapper) {
+        // High-visibility demolition webbing harness
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(-4.5, -8);
+        ctx.lineTo(3.2, 8);
+        ctx.moveTo(-4.5, 8);
+        ctx.lineTo(3.2, -8);
+        ctx.stroke();
+      } else if (isGrenadier) {
+        // Leather shoulder harness & olive-lime ammo pouches
+        ctx.fillStyle = '#6b421c';
+        fillRoundedRect(ctx, -4.6, -9.2, 8.2, 3.4, 1.2);
+        fillRoundedRect(ctx, -4.6, 5.8, 8.2, 3.4, 1.2);
+        ctx.fillStyle = '#84cc16';
+        fillRoundedRect(ctx, -3.5, -3.5, 5.5, 7.0, 1.8);
+      } else {
+        // Infantry leather Y-straps & brass belt buckle
+        ctx.strokeStyle = '#5c411d';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(-4.5, -8.2);
+        ctx.lineTo(3.2, 8.2);
+        ctx.moveTo(-4.5, 8.2);
+        ctx.lineTo(3.2, -8.2);
+        ctx.stroke();
+      }
+    }
+
+    // Dynamic left & right arms + class weapons (with firing recoil kickback!)
+    const sleeveFill = flashing ? '#ffffff' : baseFill;
+    if (isGunner) {
+      // Thick sleeves gripping heavy machine gun with circular ammo drum
+      ctx.fillStyle = sleeveFill;
+      fillRoundedRect(ctx, 1.5 - recoil * 0.5, -11.5, 9.5, 4.6, 2.2);
+      fillRoundedRect(ctx, 1.0 - recoil * 0.5, 6.2, 10.5, 4.8, 2.2);
+      if (!flashing) {
+        ctx.strokeStyle = '#141923';
+        ctx.lineWidth = 1;
+        strokeRoundedRect(ctx, 1.5 - recoil * 0.5, -11.5, 9.5, 4.6, 2.2);
+        strokeRoundedRect(ctx, 1.0 - recoil * 0.5, 6.2, 10.5, 4.8, 2.2);
+        ctx.fillStyle = '#ddb493';
+        ctx.beginPath();
+        ctx.arc(10.8 - recoil * 0.5, -8.6, 2.1, 0, Math.PI * 2);
+        ctx.arc(11.4 - recoil * 0.5, 8.2, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Heavy MG receiver, cooling barrel, bipod & prominent circular ammo drum
+      ctx.fillStyle = flashing ? '#ffffff' : '#1e293b';
+      fillRoundedRect(ctx, 3.0 - recoil, 0.2, 22.5, 5.2, 1.6);
+      if (!flashing) {
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(6.5 - recoil, 1.0, 13.5, 1.8);
+        // Circular pan ammo drum on top-left of receiver
+        ctx.fillStyle = '#334155';
+        ctx.beginPath();
+        ctx.arc(12.2 - recoil, -2.0, 4.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = '#94a3b8';
+        ctx.beginPath();
+        ctx.arc(11.4 - recoil, -2.7, 1.6, 0, Math.PI * 2);
+        ctx.fill();
+        // Muzzle shroud / bipod arms
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(20.0 - recoil, -2.2, 2.6, 10.0);
+      }
+    } else if (isOfficer) {
+      // Left arm braced near katana hilt, right arm extended firing Nambu pistol
+      ctx.fillStyle = sleeveFill;
+      fillRoundedRect(ctx, -0.5, -10.4, 7.2, 3.8, 1.8);
+      fillRoundedRect(ctx, 1.8 - recoil * 0.5, 5.6, 9.6, 4.0, 1.9);
+      if (!flashing) {
+        ctx.strokeStyle = '#141923';
+        ctx.lineWidth = 0.9;
+        strokeRoundedRect(ctx, -0.5, -10.4, 7.2, 3.8, 1.8);
+        strokeRoundedRect(ctx, 1.8 - recoil * 0.5, 5.6, 9.6, 4.0, 1.9);
+        ctx.fillStyle = '#e0b795';
+        ctx.beginPath();
+        ctx.arc(6.6, -8.5, 1.9, 0, Math.PI * 2);
+        ctx.arc(11.2 - recoil * 0.5, 7.4, 2.0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Nambu pistol
+      ctx.fillStyle = flashing ? '#ffffff' : '#1e293b';
+      fillRoundedRect(ctx, 8.8 - recoil, 5.2, 9.6, 2.8, 1);
+      if (!flashing) {
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillRect(12.2 - recoil, 5.6, 4.8, 1.1);
+      }
+    } else if (isBayonet) {
+      // Forward-lunging arms thrusting rifle + gleaming silver fixed bayonet
+      const thrust = e.reloadRushTimer > 0 ? Math.sin(time * 20) * 1.8 + 1.5 : 0;
+      ctx.fillStyle = sleeveFill;
+      fillRoundedRect(ctx, 1.2 + thrust * 0.5, -9.8, 9.2, 3.8, 1.8);
+      fillRoundedRect(ctx, 0.6 + thrust * 0.5, 5.2, 8.8, 3.9, 1.8);
+      if (!flashing) {
+        ctx.strokeStyle = '#141923';
+        ctx.lineWidth = 0.9;
+        strokeRoundedRect(ctx, 1.2 + thrust * 0.5, -9.8, 9.2, 3.8, 1.8);
+        strokeRoundedRect(ctx, 0.6 + thrust * 0.5, 5.2, 8.8, 3.9, 1.8);
+        ctx.fillStyle = '#e0b795';
+        ctx.beginPath();
+        ctx.arc(10.2 + thrust * 0.5, -6.8, 1.9, 0, Math.PI * 2);
+        ctx.arc(9.2 + thrust * 0.5, 6.8, 1.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Wooden stock + steel rifle barrel
+      ctx.fillStyle = flashing ? '#ffffff' : '#6b3e19';
+      fillRoundedRect(ctx, -0.5 + thrust, 2.2, 9.5, 3.2, 1.2);
+      ctx.fillStyle = flashing ? '#ffffff' : '#1e293b';
+      fillRoundedRect(ctx, 7.5 + thrust, 2.4, 12.2, 2.7, 1);
+      // Long gleaming silver bayonet blade with bright top highlight
+      ctx.fillStyle = '#e2e8f0';
+      ctx.beginPath();
+      ctx.moveTo(19.2 + thrust, 2.2);
+      ctx.lineTo(31.8 + thrust, 3.4);
+      ctx.lineTo(19.2 + thrust, 4.9);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(19.8 + thrust, 2.5, 9.2, 0.9);
+    } else if (isSapper) {
+      // Both arms cradling red-orange demolition bundle charge
+      ctx.fillStyle = sleeveFill;
+      fillRoundedRect(ctx, 1.0, -9.6, 8.2, 3.9, 1.8);
+      fillRoundedRect(ctx, 1.0, 5.7, 8.2, 3.9, 1.8);
+      if (!flashing) {
+        ctx.strokeStyle = '#141923';
+        ctx.lineWidth = 0.9;
+        strokeRoundedRect(ctx, 1.0, -9.6, 8.2, 3.9, 1.8);
+        strokeRoundedRect(ctx, 1.0, 5.7, 8.2, 3.9, 1.8);
+        ctx.fillStyle = '#e0b795';
+        ctx.beginPath();
+        ctx.arc(9.0, -6.5, 1.9, 0, Math.PI * 2);
+        ctx.arc(9.0, 6.5, 1.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = flashing ? '#ffffff' : '#dc2626';
+      fillRoundedRect(ctx, 5.2, -4.2, 9.2, 8.4, 2);
+      if (!flashing) {
+        ctx.strokeStyle = '#290d07';
+        ctx.lineWidth = 1;
+        strokeRoundedRect(ctx, 5.2, -4.2, 9.2, 8.4, 2);
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(7.6, -2.0, 4.4, 4.0);
+      }
+    } else if (isGrenadier) {
+      // Left hand primed with live green grenade, right arm holding carbine
+      ctx.fillStyle = sleeveFill;
+      fillRoundedRect(ctx, 0.8, -10.2, 7.6, 3.8, 1.8);
+      fillRoundedRect(ctx, 1.0 - recoil * 0.5, 5.4, 8.6, 3.8, 1.8);
+      if (!flashing) {
+        ctx.strokeStyle = '#141923';
+        ctx.lineWidth = 0.9;
+        strokeRoundedRect(ctx, 0.8, -10.2, 7.6, 3.8, 1.8);
+        strokeRoundedRect(ctx, 1.0 - recoil * 0.5, 5.4, 8.6, 3.8, 1.8);
+        ctx.fillStyle = '#e0b795';
+        ctx.beginPath();
+        ctx.arc(8.4, -7.8, 1.9, 0, Math.PI * 2);
+        ctx.arc(9.4 - recoil * 0.5, 7.0, 1.9, 0, Math.PI * 2);
+        ctx.fill();
+        // Live grenade in left hand
+        ctx.fillStyle = '#65a30d';
+        ctx.beginPath();
+        ctx.ellipse(9.5, -8.2, 2.5, 3.1, 0.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.arc(11.4, -8.5, 1.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = flashing ? '#ffffff' : '#6b3e19';
+      fillRoundedRect(ctx, 0.5 - recoil, 3.2, 7.5, 3.0, 1.1);
+      ctx.fillStyle = flashing ? '#ffffff' : '#1e293b';
+      fillRoundedRect(ctx, 6.2 - recoil, 3.4, 11.4, 2.5, 1);
+    } else {
+      // Standard infantry: both arms gripping Arisaka bolt-action rifle
+      ctx.fillStyle = sleeveFill;
+      fillRoundedRect(ctx, 1.4 - recoil * 0.5, -9.8, 8.8, 3.8, 1.8);
+      fillRoundedRect(ctx, 0.8 - recoil * 0.5, 5.2, 8.6, 3.8, 1.8);
+      if (!flashing) {
+        ctx.strokeStyle = '#141923';
+        ctx.lineWidth = 0.9;
+        strokeRoundedRect(ctx, 1.4 - recoil * 0.5, -9.8, 8.8, 3.8, 1.8);
+        strokeRoundedRect(ctx, 0.8 - recoil * 0.5, 5.2, 8.6, 3.8, 1.8);
+        ctx.fillStyle = '#e0b795';
+        ctx.beginPath();
+        ctx.arc(10.0 - recoil * 0.5, -6.5, 1.9, 0, Math.PI * 2);
+        ctx.arc(9.2 - recoil * 0.5, 6.6, 1.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Wooden rifle stock + metallic receiver & long barrel
+      ctx.fillStyle = flashing ? '#ffffff' : '#71421b';
+      fillRoundedRect(ctx, -0.5 - recoil, 2.1, 10.2, 3.2, 1.1);
+      ctx.fillStyle = flashing ? '#ffffff' : '#1e293b';
+      fillRoundedRect(ctx, 7.8 - recoil, 2.4, 14.5, 2.5, 1);
+      if (!flashing) {
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillRect(9.2 - recoil, 2.7, 5.0, 1.0);
+      }
+    }
+
+    // Crisp multi-layered muzzle flash
+    if (e.muzzleFlash > 0) {
+      const muzzleX = isGunner ? 26 - recoil : isOfficer ? 19 - recoil : 22.5 - recoil;
+      const muzzleY = isOfficer ? 6.4 : 3.6;
+      ctx.fillStyle = 'rgba(251, 146, 60, 0.85)';
+      ctx.beginPath();
+      ctx.ellipse(muzzleX + 3, muzzleY, 6.5, 3.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fef9c3';
+      ctx.beginPath();
+      ctx.ellipse(muzzleX + 1.2, muzzleY, 4.0, 2.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Forward-offset rounded head + class-specific IJA helmet / Officer peaked cap (大檐帽)
+    const headX = 1.4;
+    if (isOfficer) {
+      // Officer Peaked Cap (大檐帽): glossy dark visor + wide round crown + gold band + red star
+      if (!flashing) {
+        ctx.fillStyle = '#0b111c';
+        ctx.beginPath();
+        ctx.ellipse(headX + 5.6, 0, 3.2, 5.2, 0, -Math.PI * 0.5, Math.PI * 0.5);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.32)';
+        ctx.beginPath();
+        ctx.ellipse(headX + 6.4, -1.6, 1.2, 2.0, -0.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = flashing ? '#ffffff' : '#785f2c';
+      ctx.beginPath();
+      ctx.arc(headX, 0, 6.8, 0, Math.PI * 2);
+      ctx.fill();
+      if (!flashing) {
+        ctx.fillStyle = '#b59753';
+        ctx.beginPath();
+        ctx.arc(headX - 1.5, -1.8, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#141923';
+        ctx.lineWidth = 1.15;
+        ctx.beginPath();
+        ctx.arc(headX, 0, 6.8, 0, Math.PI * 2);
+        ctx.stroke();
+        // Gold cap band & red star emblem
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(headX + 2.4, -4.8, 2.0, 9.6);
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.arc(headX + 4.4, 0, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // Wide-brimmed IJA Type-90 steel helmet with top-left moonlight specular crescent
+      const helmR = isGunner ? 7.8 : 6.7;
+      const helmBase = flashing
+        ? '#ffffff'
+        : isGunner
+          ? '#6e5c31'
+          : isBayonet
+            ? '#7d3024'
+            : isSapper
+              ? '#8c4b1e'
+              : isGrenadier
+                ? '#3d5422'
+                : '#7c7036';
+      const helmHighlight = isGunner
+        ? '#b59a57'
+        : isBayonet
+          ? '#b85c4c'
+          : isSapper
+            ? '#cc7b3b'
+            : isGrenadier
+              ? '#6a8a3d'
+              : '#bfb05c';
+
+      // Dark outer steel brim
+      ctx.fillStyle = flashing ? '#ffffff' : '#26231a';
+      ctx.beginPath();
+      ctx.ellipse(headX + 0.3, 0, helmR + 0.9, helmR + 0.7, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Main rounded helmet dome
+      ctx.fillStyle = helmBase;
+      ctx.beginPath();
+      ctx.arc(headX, 0, helmR, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (!flashing) {
+        // Curved top-left cold-moonlight highlight dome
+        ctx.fillStyle = helmHighlight;
+        ctx.beginPath();
+        ctx.ellipse(headX - 1.6, -2.0, helmR * 0.54, helmR * 0.38, -0.45, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(241, 245, 249, 0.38)';
+        ctx.beginPath();
+        ctx.ellipse(headX - 2.3, -2.6, helmR * 0.28, helmR * 0.16, -0.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (isBayonet) {
+          // White assault headband + red sun dot
+          ctx.fillStyle = '#f8fafc';
+          fillRoundedRect(ctx, headX + 1.4, -5.4, 2.8, 10.8, 1.2);
+          ctx.fillStyle = '#ef4444';
+          ctx.beginPath();
+          ctx.arc(headX + 3.0, 0, 1.4, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (isSapper) {
+          // Yellow demolition hazard band
+          ctx.fillStyle = '#facc15';
+          fillRoundedRect(ctx, headX + 1.2, -4.8, 3.0, 9.6, 1.2);
+        } else if (isGrenadier) {
+          // Camouflage helmet netting lines
+          ctx.strokeStyle = 'rgba(30, 41, 18, 0.7)';
+          ctx.lineWidth = 0.9;
+          ctx.beginPath();
+          ctx.moveTo(headX - 4, -4);
+          ctx.lineTo(headX + 4, 4);
+          ctx.moveTo(headX - 4, 4);
+          ctx.lineTo(headX + 4, -4);
+          ctx.stroke();
+        } else {
+          // Subtle front IJA brass star emblem on steel helmet
+          ctx.fillStyle = '#eab308';
+          ctx.beginPath();
+          ctx.arc(headX + helmR - 2.2, 0, 1.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
     }
 
     ctx.restore();
@@ -5044,14 +6341,14 @@ export class GameRenderer {
   private drawPlayer(ctx: CanvasRenderingContext2D, engine: GameEngine): void {
     const p = engine.player;
 
-    // Roll afterimages
+    // Rounded 2.5D roll afterimages
     for (const img of p.afterimages) {
       ctx.save();
-      ctx.globalAlpha = img.alpha * 0.6;
+      ctx.globalAlpha = img.alpha * 0.52;
       ctx.translate(Math.round(img.x), Math.round(img.y));
       ctx.rotate(img.angle);
       ctx.fillStyle = '#7dd3fc';
-      ctx.fillRect(-7, -9, 14, 18);
+      fillRoundedRect(ctx, -8, -9.5, 16, 19, 6);
       ctx.restore();
     }
 
@@ -5116,10 +6413,10 @@ export class GameRenderer {
     if (finalAlpha < 0.99) {
       ctx.save();
       ctx.globalAlpha = finalAlpha;
-      this.drawPlayerSprite(ctx, p, combatMode);
+      this.drawPlayerSprite(ctx, p, combatMode, engine.time);
       ctx.restore();
     } else {
-      this.drawPlayerSprite(ctx, p, combatMode);
+      this.drawPlayerSprite(ctx, p, combatMode, engine.time);
     }
 
     // Melee silent takedown / blade defense slash arc
@@ -5198,114 +6495,329 @@ export class GameRenderer {
   private drawPlayerSprite(
     ctx: CanvasRenderingContext2D,
     p: GameEngine['player'],
-    combatMode: 'firearm' | 'recon_only' | 'stealth_blade' = 'firearm'
+    combatMode: 'firearm' | 'recon_only' | 'stealth_blade' = 'firearm',
+    time = 0
   ): void {
     const x = Math.round(p.x);
     const y = Math.round(p.y);
+    const hit = p.hitFlash > 0;
+
+    // Unified world-space bottom-right grounding shadow (unrotated, muted subtly in river)
+    drawGroundShadowEllipse(
+      ctx,
+      x,
+      y,
+      p.rolling ? 11.5 : 11.2,
+      p.rolling ? 8.5 : 8.2,
+      4.2,
+      5.2,
+      p.inWater ? 0.17 : 0.34
+    );
 
     ctx.save();
     ctx.translate(x, y);
-    ctx.rotate(p.angle);
-
-    // Soft small elliptical contact shadow under player feet (muted slightly in water)
-    ctx.fillStyle = p.inWater ? 'rgba(15, 23, 42, 0.16)' : 'rgba(15, 23, 42, 0.28)';
-    ctx.beginPath();
-    ctx.ellipse(0, 4, 11, 7.5, 0, 0, Math.PI * 2);
-    ctx.fill();
 
     if (p.rolling) {
-      ctx.strokeStyle = 'rgba(224, 242, 254, 0.9)';
-      ctx.lineWidth = 2;
+      // Dynamic tucked 2.5D tactical shoulder-roll silhouette with spinning motion arc
+      ctx.rotate(p.angle + time * 18);
+      ctx.strokeStyle = 'rgba(224, 242, 254, 0.88)';
+      ctx.lineWidth = 2.2;
       ctx.beginPath();
-      ctx.arc(0, 0, 11, 0, Math.PI * 2);
+      ctx.arc(0, 0, 11.8, -0.8, 1.9);
       ctx.stroke();
 
-      ctx.fillStyle = '#60a5fa';
-      ctx.fillRect(-8, -8, 16, 16);
-      ctx.fillStyle = '#bfdbfe';
-      ctx.fillRect(-4, -4, 8, 8);
+      ctx.fillStyle = hit ? '#ffffff' : '#4d84c2';
+      fillRoundedRect(ctx, -8.5, -8.5, 17, 17, 7);
+      if (!hit) {
+        ctx.fillStyle = '#93c5fd';
+        ctx.beginPath();
+        ctx.ellipse(-2.2, -2.5, 4.5, 3.2, -0.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#0f2138';
+        ctx.lineWidth = 1.2;
+        strokeRoundedRect(ctx, -8.5, -8.5, 17, 17, 7);
+        // Tucked octagonal cap center
+        ctx.fillStyle = '#2c5d99';
+        ctx.beginPath();
+        ctx.arc(2.5, 0, 4.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
       return;
     }
 
-    // Pixel footsteps (submerged subtly in river)
+    const stride = Math.sin(p.stepTimer) * 3.1;
+    const walkSway = Math.sin(p.stepTimer) * 0.04;
+    ctx.rotate(p.angle + walkSway);
+
+    // Alternating dark military leather boots (submerged subtly in shallow river)
     if (!p.inWater) {
-      const stride = Math.sin(p.stepTimer) * 3;
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(-4 + stride, -9, 6, 4);
-      ctx.fillRect(-4 - stride, 5, 6, 4);
+      ctx.fillStyle = '#141c28';
+      ctx.beginPath();
+      ctx.ellipse(-2.8 + stride, -7.2, 4.3, 2.3, 0, 0, Math.PI * 2);
+      ctx.ellipse(-2.8 - stride, 7.2, 4.3, 2.3, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#334155';
+      ctx.beginPath();
+      ctx.ellipse(-1.2 + stride, -7.5, 1.8, 0.9, 0, 0, Math.PI * 2);
+      ctx.ellipse(-1.2 - stride, 6.9, 1.8, 0.9, 0, 0, Math.PI * 2);
+      ctx.fill();
     }
 
-    // Bright slate-blue uniform torso (#60a5fa) with crisp dark outline
-    ctx.fillStyle = p.hitFlash > 0 ? '#ffffff' : '#60a5fa';
-    ctx.fillRect(-7, -10, 13, 20);
-    if (p.hitFlash <= 0) {
-      ctx.strokeStyle = '#1e3a8a';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(-7, -10, 13, 20);
-      ctx.fillStyle = '#93c5fd';
-      ctx.fillRect(-4, -8, 6, 16);
+    // Rear canvas mission backpack / ration satchel (mission-adaptive)
+    if (!hit) {
       if (p.explosivesLeft > 0) {
-        ctx.fillStyle = '#92400e';
-        ctx.fillRect(-10, -5, 4, 10);
+        // Canvas demolition pack with strapped yellow explosive charge
+        ctx.fillStyle = '#7c4a1d';
+        fillRoundedRect(ctx, -11.6, -6.2, 5.4, 12.4, 2.2);
+        ctx.strokeStyle = '#1f1308';
+        ctx.lineWidth = 1;
+        strokeRoundedRect(ctx, -11.6, -6.2, 5.4, 12.4, 2.2);
         ctx.fillStyle = '#fde047';
-        ctx.fillRect(-9, -1, 2, 2);
+        fillRoundedRect(ctx, -10.5, -3.0, 2.8, 6.0, 1);
       } else if (combatMode === 'recon_only') {
-        // Recon map satchel on back
+        // Recon leather map case & canvas satchel
         ctx.fillStyle = '#78502e';
-        ctx.fillRect(-10, -5, 4, 10);
+        fillRoundedRect(ctx, -11.4, -6.0, 5.2, 12.0, 2.2);
+        ctx.strokeStyle = '#1f1308';
+        ctx.lineWidth = 1;
+        strokeRoundedRect(ctx, -11.4, -6.0, 5.2, 12.0, 2.2);
         ctx.fillStyle = '#fef3c7';
-        ctx.fillRect(-9, -3, 2, 6);
+        ctx.fillRect(-10.2, -3.5, 2.4, 7.0);
       } else if (combatMode === 'stealth_blade') {
-        // Waterproof river-crossing pack & green signal lamp clipped on back
+        // Waterproof river-crossing pack & green signal lamp
         ctx.fillStyle = '#334155';
-        ctx.fillRect(-10, -5, 4, 10);
+        fillRoundedRect(ctx, -11.4, -6.0, 5.2, 12.0, 2.2);
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1;
+        strokeRoundedRect(ctx, -11.4, -6.0, 5.2, 12.0, 2.2);
         ctx.fillStyle = '#4ade80';
-        ctx.fillRect(-9, -2, 2, 4);
+        fillRoundedRect(ctx, -10.2, -2.4, 2.5, 4.8, 1);
+      } else {
+        // Eighth Route Army cloth ration bag & canvas field pack
+        ctx.fillStyle = '#6c5a3d';
+        fillRoundedRect(ctx, -11.2, -6.0, 5.0, 12.0, 2.2);
+        ctx.strokeStyle = '#1f1a12';
+        ctx.lineWidth = 0.9;
+        strokeRoundedRect(ctx, -11.2, -6.0, 5.0, 12.0, 2.2);
       }
     }
 
+    // Layered 2.5D rounded padded shoulders & torso (Eighth Route Army slate-blue cotton tunic)
+    ctx.fillStyle = hit ? '#ffffff' : '#4e84c2';
+    fillRoundedRect(ctx, -7.2, -10.4, 13.4, 20.8, 5.6);
+    if (!hit) {
+      // Top-left moonlit shoulder lit highlight
+      ctx.fillStyle = '#93c5fd';
+      ctx.beginPath();
+      ctx.ellipse(-1.4, -4.8, 4.4, 4.8, -0.15, 0, Math.PI * 2);
+      ctx.fill();
+      // Bottom-right shaded underside
+      ctx.fillStyle = '#224775';
+      fillRoundedRect(ctx, -6.5, 3.0, 12.0, 7.0, 3.2);
+      // Dark crisp outline
+      ctx.strokeStyle = '#0e2038';
+      ctx.lineWidth = 1.2;
+      strokeRoundedRect(ctx, -7.2, -10.4, 13.4, 20.8, 5.6);
+
+      // Brown leather cross-belt & brass buckle across chest
+      ctx.strokeStyle = '#6b4222';
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.moveTo(-4.5, -8.5);
+      ctx.lineTo(3.4, 8.5);
+      ctx.stroke();
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(-1.2, -0.8, 2.2, 2.2);
+    }
+
+    // Dynamic left & right arms + weapon with recoil kickback & tucked reload animation
+    const sleeveColor = hit ? '#ffffff' : '#588ec9';
     if (combatMode === 'recon_only') {
-      // Field binoculars / scout sight instead of rifle (严禁鸣枪)
+      // Both arms raised holding twin field binoculars with blue lens glint
+      ctx.fillStyle = sleeveColor;
+      fillRoundedRect(ctx, 1.0, -9.8, 7.4, 3.8, 1.8);
+      fillRoundedRect(ctx, 1.0, 6.0, 7.4, 3.8, 1.8);
+      if (!hit) {
+        ctx.strokeStyle = '#0e2038';
+        ctx.lineWidth = 0.9;
+        strokeRoundedRect(ctx, 1.0, -9.8, 7.4, 3.8, 1.8);
+        strokeRoundedRect(ctx, 1.0, 6.0, 7.4, 3.8, 1.8);
+        ctx.fillStyle = '#e8be9e';
+        ctx.beginPath();
+        ctx.arc(8.2, -6.2, 1.9, 0, Math.PI * 2);
+        ctx.arc(8.2, 6.2, 1.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.fillStyle = '#1e293b';
-      ctx.fillRect(5, -4, 6, 3);
-      ctx.fillRect(5, 1, 6, 3);
+      fillRoundedRect(ctx, 5.2, -4.6, 6.6, 3.4, 1.2);
+      fillRoundedRect(ctx, 5.2, 1.2, 6.6, 3.4, 1.2);
       ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(10, -3, 2, 2);
-      ctx.fillRect(10, 1, 2, 2);
+      ctx.fillRect(10.6, -3.8, 1.8, 2.0);
+      ctx.fillRect(10.6, 1.8, 1.8, 2.0);
     } else if (combatMode === 'stealth_blade') {
-      // Gleaming close-quarters combat dagger / bayonet (无声摸哨匕首)
+      // Stealth close-quarters stance: left arm braced, right arm holding gleaming combat dagger
+      ctx.fillStyle = sleeveColor;
+      fillRoundedRect(ctx, 1.0, -9.8, 7.6, 3.8, 1.8);
+      fillRoundedRect(ctx, 1.2, 5.4, 8.8, 3.8, 1.8);
+      if (!hit) {
+        ctx.strokeStyle = '#0e2038';
+        ctx.lineWidth = 0.9;
+        strokeRoundedRect(ctx, 1.0, -9.8, 7.6, 3.8, 1.8);
+        strokeRoundedRect(ctx, 1.2, 5.4, 8.8, 3.8, 1.8);
+        ctx.fillStyle = '#e8be9e';
+        ctx.beginPath();
+        ctx.arc(8.4, -7.6, 1.9, 0, Math.PI * 2);
+        ctx.arc(9.8, 7.0, 1.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Wrapped wooden handle + bright silver blade
       ctx.fillStyle = '#78350f';
-      ctx.fillRect(4, 3, 4, 3);
+      fillRoundedRect(ctx, 6.8, 5.2, 4.6, 2.6, 1);
       ctx.fillStyle = '#e2e8f0';
-      ctx.fillRect(8, 3, 9, 2);
-      ctx.fillStyle = '#bae6fd';
-      ctx.fillRect(14, 3, 4, 1);
+      ctx.beginPath();
+      ctx.moveTo(11.2, 5.1);
+      ctx.lineTo(20.6, 6.3);
+      ctx.lineTo(11.2, 7.7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(11.6, 5.5, 6.6, 0.9);
     } else {
-      // Mauser pistol / carbine
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(4, 2, 14, 3);
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fillRect(10, 2, 5, 2);
+      const isReloading = p.reloadTimer > 0;
+      const recoil = p.muzzleFlash > 0 ? 3.2 : p.fireCooldown > 0.14 ? 1.4 : 0;
 
-      // Muzzle flash
-      if (p.muzzleFlash > 0) {
-        ctx.fillStyle = '#fef9c3';
-        ctx.fillRect(18, -1, 9, 8);
-        ctx.fillStyle = '#fb923c';
-        ctx.fillRect(24, 1, 7, 4);
+      if (isReloading) {
+        // Reload animation: weapon angled slightly inward while left hand cycles magazine/bolt
+        const cycle = Math.sin(time * 13) * 2.2;
+        ctx.fillStyle = sleeveColor;
+        fillRoundedRect(ctx, 0.8 + cycle * 0.4, -9.4 + Math.max(0, cycle), 7.8, 3.8, 1.8);
+        fillRoundedRect(ctx, 0.5, 5.0, 8.2, 3.8, 1.8);
+        if (!hit) {
+          ctx.strokeStyle = '#0e2038';
+          ctx.lineWidth = 0.9;
+          strokeRoundedRect(ctx, 0.8 + cycle * 0.4, -9.4 + Math.max(0, cycle), 7.8, 3.8, 1.8);
+          strokeRoundedRect(ctx, 0.5, 5.0, 8.2, 3.8, 1.8);
+          ctx.fillStyle = '#e8be9e';
+          ctx.beginPath();
+          ctx.arc(7.8 + cycle * 0.4, -3.5 + cycle * 0.5, 1.9, 0, Math.PI * 2);
+          ctx.arc(8.4, 6.2, 1.9, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.save();
+        ctx.translate(4.5, 2.5);
+        ctx.rotate(-0.38);
+        ctx.fillStyle = '#78421a';
+        fillRoundedRect(ctx, -4.0, -1.5, 8.5, 3.1, 1);
+        ctx.fillStyle = '#1e293b';
+        fillRoundedRect(ctx, 3.2, -1.2, 12.2, 2.5, 1);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillRect(5.2, -0.9, 4.2, 1.0);
+        ctx.restore();
+      } else {
+        // Combat ready / firing stance with crisp weapon recoil kickback
+        ctx.fillStyle = sleeveColor;
+        fillRoundedRect(ctx, 1.5 - recoil * 0.5, -9.8, 8.8, 3.8, 1.8);
+        fillRoundedRect(ctx, 0.8 - recoil * 0.5, 5.2, 8.6, 3.8, 1.8);
+        if (!hit) {
+          ctx.strokeStyle = '#0e2038';
+          ctx.lineWidth = 0.9;
+          strokeRoundedRect(ctx, 1.5 - recoil * 0.5, -9.8, 8.8, 3.8, 1.8);
+          strokeRoundedRect(ctx, 0.8 - recoil * 0.5, 5.2, 8.6, 3.8, 1.8);
+          ctx.fillStyle = '#e8be9e';
+          ctx.beginPath();
+          ctx.arc(10.0 - recoil * 0.5, -6.2, 1.9, 0, Math.PI * 2);
+          ctx.arc(9.2 - recoil * 0.5, 6.6, 1.9, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // Wooden-stock Mauser carbine / rifle with steel receiver & highlight
+        ctx.fillStyle = hit ? '#ffffff' : '#7c471d';
+        fillRoundedRect(ctx, -0.2 - recoil, 2.1, 8.8, 3.2, 1.1);
+        ctx.fillStyle = hit ? '#ffffff' : '#1e293b';
+        fillRoundedRect(ctx, 6.6 - recoil, 2.3, 13.6, 2.6, 1);
+        if (!hit) {
+          ctx.fillStyle = '#cbd5e1';
+          ctx.fillRect(9.2 - recoil, 2.7, 5.0, 1.0);
+        }
+
+        // Multi-layer muzzle flash
+        if (p.muzzleFlash > 0) {
+          const mx = 21.0 - recoil;
+          ctx.fillStyle = 'rgba(251, 146, 60, 0.88)';
+          ctx.beginPath();
+          ctx.ellipse(mx + 3.5, 3.6, 7.2, 4.2, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#fef9c3';
+          ctx.beginPath();
+          ctx.ellipse(mx + 1.5, 3.6, 4.4, 2.4, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(mx + 0.5, 3.6, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     }
 
-    // Bright slate-blue peaked cap
-    ctx.fillStyle = '#3b82f6';
+    // Forward-offset rounded head + Eighth Route Army octagonal cap (八角帽) with visor shadow
+    const headX = 1.4;
+    if (!hit) {
+      // Soft visor shadow cast onto brow
+      ctx.fillStyle = 'rgba(10, 18, 32, 0.42)';
+      ctx.beginPath();
+      ctx.ellipse(headX + 5.8, 0.6, 2.8, 4.4, 0, -Math.PI * 0.5, Math.PI * 0.5);
+      ctx.fill();
+      // Curved dark cap visor
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.ellipse(headX + 5.4, 0, 2.8, 4.4, 0, -Math.PI * 0.5, Math.PI * 0.5);
+      ctx.fill();
+    }
+
+    // Octagonal cap crown (subtle 8-sided military cap shape)
+    ctx.fillStyle = hit ? '#ffffff' : '#356bb3';
     ctx.beginPath();
-    ctx.arc(1, 0, 6.5, 0, Math.PI * 2);
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4 + Math.PI / 8;
+      const rx = 6.7;
+      const ry = 6.5;
+      const vx = headX + Math.cos(a) * rx;
+      const vy = Math.sin(a) * ry;
+      if (i === 0) ctx.moveTo(vx, vy);
+      else ctx.lineTo(vx, vy);
+    }
+    ctx.closePath();
     ctx.fill();
-    ctx.fillStyle = '#93c5fd';
-    ctx.fillRect(-2, -4, 5, 8);
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(5, -4, 3, 8);
+
+    if (!hit) {
+      // Top-left moonlit highlight arc on octagonal cap crown
+      ctx.fillStyle = '#93c5fd';
+      ctx.beginPath();
+      ctx.ellipse(headX - 1.5, -1.9, 3.4, 2.4, -0.45, 0, Math.PI * 2);
+      ctx.fill();
+      // Subtle rear shaded edge
+      ctx.fillStyle = '#1e3f6e';
+      ctx.beginPath();
+      ctx.ellipse(headX - 1.2, 3.6, 3.2, 1.5, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      // Crisp dark cap contour
+      ctx.strokeStyle = '#0e2038';
+      ctx.lineWidth = 1.15;
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = (i * Math.PI) / 4 + Math.PI / 8;
+        const vx = headX + Math.cos(a) * 6.7;
+        const vy = Math.sin(a) * 6.5;
+        if (i === 0) ctx.moveTo(vx, vy);
+        else ctx.lineTo(vx, vy);
+      }
+      ctx.closePath();
+      ctx.stroke();
+      // Tiny iconic double cap buttons on front crown
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillRect(headX + 3.4, -1.6, 1.2, 1.2);
+      ctx.fillRect(headX + 3.4, 0.5, 1.2, 1.2);
+    }
 
     ctx.restore();
   }

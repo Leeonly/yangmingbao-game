@@ -261,17 +261,19 @@ export default function App() {
   const showResetConfirmRef = useRef(false);
   showResetConfirmRef.current = showResetConfirm;
 
-  // Detect touch/mobile devices so virtual controls stay strictly hidden on desktop
+  // Strictly default to desktop mode unless genuine mobile touch screen ((pointer: coarse) + (hover: none) + mobile viewport)
+  // Never use ontouchstart or maxTouchPoints which false-positive on desktop browsers and touch-enabled laptops
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
-    const hasTouch =
-      (navigator.maxTouchPoints ?? 0) > 0 || 'ontouchstart' in window;
-    // Require coarse pointer OR narrow mobile viewport so touch-laptops using mouse stay clean until touched
-    return coarse || (hasTouch && Math.min(window.innerWidth, window.innerHeight) <= 920);
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    const isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
+    const hasNoHover = window.matchMedia('(hover: none)').matches;
+    const shortEdge = Math.min(window.innerWidth, window.innerHeight);
+    const longEdge = Math.max(window.innerWidth, window.innerHeight);
+    return isCoarsePointer && hasNoHover && shortEdge <= 640 && longEdge <= 1024;
   });
   const isTouchDeviceRef = useRef(isTouchDevice);
   isTouchDeviceRef.current = isTouchDevice;
+  const lastTouchTimeRef = useRef<number>(0);
   const [isPortrait, setIsPortrait] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return window.innerHeight > window.innerWidth;
@@ -592,23 +594,83 @@ export default function App() {
         setPortraitDismissed(false);
       }
     };
-    const onFirstTouchPointer = (e: PointerEvent) => {
-      if (e.pointerType === 'touch') {
+
+    const activateTouchMode = () => {
+      lastTouchTimeRef.current = performance.now();
+      if (!isTouchDeviceRef.current) {
+        isTouchDeviceRef.current = true;
         setIsTouchDevice(true);
+      }
+      if (engineRef.current) {
+        engineRef.current.input.touchActive = true;
+      }
+    };
+
+    const switchToDesktopMouseMode = () => {
+      if (isTouchDeviceRef.current) {
+        isTouchDeviceRef.current = false;
+        setIsTouchDevice(false);
         if (engineRef.current) {
-          engineRef.current.input.touchActive = true;
+          engineRef.current.resetTouchInputs();
+          engineRef.current.input.touchActive = false;
         }
+      } else if (engineRef.current?.input.touchActive) {
+        engineRef.current.input.touchActive = false;
+      }
+    };
+
+    const onNativeTouchStart = () => {
+      activateTouchMode();
+    };
+
+    const onNativeTouchEnd = () => {
+      lastTouchTimeRef.current = performance.now();
+    };
+
+    const onGlobalPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        activateTouchMode();
+      } else if (e.pointerType === 'mouse') {
+        // Ignore synthetic mouse events emitted immediately after a genuine touch tap
+        if (performance.now() - lastTouchTimeRef.current < 700) return;
+        switchToDesktopMouseMode();
+      }
+    };
+
+    const onGlobalPointerUp = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        lastTouchTimeRef.current = performance.now();
+      }
+    };
+
+    const onGlobalPointerMove = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        lastTouchTimeRef.current = performance.now();
+        return;
+      }
+      if (e.pointerType !== 'mouse' || !isTouchDeviceRef.current) return;
+      if (performance.now() - lastTouchTimeRef.current < 700) return;
+      if (Math.abs(e.movementX) > 1 || Math.abs(e.movementY) > 1 || e.buttons > 0) {
+        switchToDesktopMouseMode();
       }
     };
 
     checkViewport();
     window.addEventListener('resize', checkViewport);
     window.addEventListener('orientationchange', checkViewport);
-    window.addEventListener('pointerdown', onFirstTouchPointer, { passive: true });
+    window.addEventListener('touchstart', onNativeTouchStart, { capture: true, passive: true });
+    window.addEventListener('touchend', onNativeTouchEnd, { capture: true, passive: true });
+    window.addEventListener('pointerdown', onGlobalPointerDown, { capture: true, passive: true });
+    window.addEventListener('pointerup', onGlobalPointerUp, { capture: true, passive: true });
+    window.addEventListener('pointermove', onGlobalPointerMove, { capture: true, passive: true });
     return () => {
       window.removeEventListener('resize', checkViewport);
       window.removeEventListener('orientationchange', checkViewport);
-      window.removeEventListener('pointerdown', onFirstTouchPointer);
+      window.removeEventListener('touchstart', onNativeTouchStart, { capture: true });
+      window.removeEventListener('touchend', onNativeTouchEnd, { capture: true });
+      window.removeEventListener('pointerdown', onGlobalPointerDown, { capture: true });
+      window.removeEventListener('pointerup', onGlobalPointerUp, { capture: true });
+      window.removeEventListener('pointermove', onGlobalPointerMove, { capture: true });
     };
   }, []);
 
@@ -720,6 +782,10 @@ export default function App() {
         engine.input.eHeld = true;
       }
 
+      if (code === 'KeyC' || code === 'ControlLeft' || code === 'ControlRight') {
+        engine.input.crouchHeld = true;
+      }
+
       if (
         code === 'ShiftLeft' ||
         code === 'ShiftRight' ||
@@ -775,6 +841,9 @@ export default function App() {
       if (code === 'KeyA' || code === 'ArrowLeft') engine.input.left = false;
       if (code === 'KeyD' || code === 'ArrowRight') engine.input.right = false;
       if (code === 'KeyE') engine.input.eHeld = false;
+      if (code === 'KeyC' || code === 'ControlLeft' || code === 'ControlRight') {
+        engine.input.crouchHeld = false;
+      }
     };
 
     const onBlur = () => {
@@ -783,6 +852,7 @@ export default function App() {
       engine.input.left = false;
       engine.input.right = false;
       engine.input.eHeld = false;
+      engine.input.crouchHeld = false;
       engine.input.mouseDown = false;
     };
 
@@ -1156,8 +1226,12 @@ export default function App() {
               ref={canvasRef}
               width={VIEWPORT_WIDTH}
               height={VIEWPORT_HEIGHT}
-              onMouseMove={(e) => updateMousePos(e.clientX, e.clientY)}
+              onMouseMove={(e) => {
+                if (performance.now() - lastTouchTimeRef.current < 700) return;
+                updateMousePos(e.clientX, e.clientY);
+              }}
               onMouseDown={(e) => {
+                if (performance.now() - lastTouchTimeRef.current < 700) return;
                 engineRef.current?.unlockAudio();
                 if (e.button === 0) {
                   updateMousePos(e.clientX, e.clientY);
@@ -1172,6 +1246,7 @@ export default function App() {
                 }
               }}
               onMouseUp={(e) => {
+                if (performance.now() - lastTouchTimeRef.current < 700) return;
                 if (e.button === 0 && engineRef.current) {
                   engineRef.current.input.mouseDown = false;
                 }
@@ -3623,7 +3698,7 @@ export default function App() {
 
       {/* Touch-only Multi-Touch Virtual Joystick & Ergonomic Action Pad (strictly hidden on desktop) */}
       {isTouchDevice && (
-        <MobileControls engineRef={engineRef} canvasRef={canvasRef} hud={hud} />
+        <MobileControls engineRef={engineRef} canvasRef={canvasRef} hud={hud} visible={isTouchDevice} />
       )}
 
       {/* Portrait Orientation Prompt Overlay for Touch Devices (auto-hides in landscape + manual dismiss button) */}

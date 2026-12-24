@@ -15,6 +15,7 @@ interface MobileControlsProps {
   engineRef: React.RefObject<GameEngine | null>;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   hud: HudSnapshot;
+  visible: boolean;
 }
 
 interface JoystickVisual {
@@ -32,6 +33,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   engineRef,
   canvasRef,
   hud,
+  visible,
 }) => {
   const joyZoneRef = useRef<HTMLDivElement | null>(null);
 
@@ -84,12 +86,12 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     engineRef.current?.resetTouchInputs();
   }, [engineRef]);
 
-  // Reset all virtual inputs whenever game leaves PLAYING or window loses focus/visibility
+  // Reset all virtual inputs whenever controls hide or game leaves PLAYING
   useEffect(() => {
-    if (hud.phase !== 'PLAYING') {
+    if (!visible || hud.phase !== 'PLAYING') {
       resetAllPointers();
     }
-  }, [hud.phase, resetAllPointers]);
+  }, [visible, hud.phase, resetAllPointers]);
 
   useEffect(() => {
     const onBlurOrHide = () => {
@@ -148,6 +150,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   );
 
   const handleJoyPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'touch') return;
     if (joyPointerIdRef.current !== null) return;
     e.preventDefault();
     e.stopPropagation();
@@ -184,6 +187,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   };
 
   const handleJoyPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'touch') return;
     if (joyPointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
     e.stopPropagation();
@@ -214,6 +218,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   };
 
   const handleJoyPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'touch') return;
     if (joyPointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
     e.stopPropagation();
@@ -242,6 +247,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   );
 
   const handleAimZoneDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'touch') return;
     if (aimPointerIdRef.current !== null) return;
     e.preventDefault();
     const engine = engineRef.current;
@@ -261,12 +267,14 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   };
 
   const handleAimZoneMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'touch') return;
     if (aimPointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
     updateCanvasAimFromClient(e.clientX, e.clientY);
   };
 
   const handleAimZoneUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'touch') return;
     if (aimPointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
     try {
@@ -293,6 +301,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   );
 
   const handleFireDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType !== 'touch') return;
     e.preventDefault();
     e.stopPropagation();
     const engine = engineRef.current;
@@ -311,6 +320,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   };
 
   const handleFireUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType !== 'touch') return;
     if (firePointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
     e.stopPropagation();
@@ -325,6 +335,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   };
 
   const handleRollDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType !== 'touch') return;
     e.preventDefault();
     e.stopPropagation();
     const engine = engineRef.current;
@@ -343,6 +354,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   };
 
   const handleRollUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType !== 'touch') return;
     if (rollPointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
     e.stopPropagation();
@@ -351,6 +363,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   };
 
   const handleReloadDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType !== 'touch') return;
     e.preventDefault();
     e.stopPropagation();
     const engine = engineRef.current;
@@ -369,6 +382,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   };
 
   const handleReloadUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType !== 'touch') return;
     if (reloadPointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
     e.stopPropagation();
@@ -377,6 +391,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   };
 
   const handleGrenadeDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType !== 'touch') return;
     e.preventDefault();
     e.stopPropagation();
     const engine = engineRef.current;
@@ -395,6 +410,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   };
 
   const handleGrenadeUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType !== 'touch') return;
     if (grenadePointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
     e.stopPropagation();
@@ -415,6 +431,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   );
 
   const handleInteractDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType !== 'touch') return;
     e.preventDefault();
     e.stopPropagation();
     const engine = engineRef.current;
@@ -436,6 +453,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   };
 
   const handleInteractUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType !== 'touch') return;
     if (interactPointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
     e.stopPropagation();
@@ -449,7 +467,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     releaseInteract(e.pointerId);
   };
 
-  if (hud.phase !== 'PLAYING') {
+  if (!visible || hud.phase !== 'PLAYING') {
     return null;
   }
 

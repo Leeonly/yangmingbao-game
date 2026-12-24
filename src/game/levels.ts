@@ -2335,6 +2335,8 @@ export function buildEnemyUnit(
     guardTimer: 0,
     panicDodgeTimer: 0,
     panicDodgeDir: null,
+    staggerTimer: 0,
+    weaponLooted: false,
   };
 }
 

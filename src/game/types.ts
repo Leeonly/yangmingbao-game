@@ -376,6 +376,9 @@ export interface Enemy {
   guardTimer: number;
   panicDodgeTimer: number;
   panicDodgeDir: Vec2 | null;
+  // Melee stagger/interrupt timer (~0.4s) & downed-corpse weapon loot state
+  staggerTimer: number;
+  weaponLooted?: boolean;
 }
 
 export interface Grenade {
@@ -427,12 +430,20 @@ export interface Player {
   // Animation & interaction
   stepTimer: number;
   meleeFlash: number;
+  meleeDuration: number;
   meleeAngle: number;
+  meleeSwingDir: number;
+  hasFirearm: boolean;
+  activeWeaponMode: 'firearm' | 'melee';
+  capturedWeapon: boolean;
+  weaponToastText: string | null;
+  capturedWeapon: boolean;
   plantingAircraftId: string | null;
   markingReconId: string | null;
   rapidFireTimer: number;
   inSorghum: boolean;
   inWater: boolean;
+  sneaking: boolean;
   waterNoiseTimer: number;
   // Instantaneous velocity & post-roll vulnerability window for smart enemy AI
   vx: number;

@@ -794,24 +794,77 @@ class SoundEngine {
     });
   }
 
-  public playBladeSlash(): void {
+  public playBladeSlash(hit = false): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.noiseBuffer) return;
     const now = ctx.currentTime;
+
+    // 1. Crisp air-cutting whoosh sweep
     const noise = ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
-    const hp = ctx.createBiquadFilter();
-    hp.type = 'bandpass';
-    hp.frequency.setValueAtTime(2800, now);
-    hp.frequency.exponentialRampToValueAtTime(620, now + 0.085);
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.16, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
-    noise.connect(hp);
-    hp.connect(gain);
-    gain.connect(ctx.destination);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 1.6;
+    bp.frequency.setValueAtTime(3400, now);
+    bp.frequency.exponentialRampToValueAtTime(640, now + 0.11);
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.2, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(ctx.destination);
     noise.start(now);
-    noise.stop(now + 0.1);
+    noise.stop(now + 0.125);
+
+    // 2. Subtle cold-steel blade shimmer overtone
+    const ring = ctx.createOscillator();
+    ring.type = 'triangle';
+    ring.frequency.setValueAtTime(hit ? 2150 : 1580, now);
+    ring.frequency.exponentialRampToValueAtTime(hit ? 980 : 760, now + 0.08);
+    const rGain = ctx.createGain();
+    rGain.gain.setValueAtTime(hit ? 0.11 : 0.065, now);
+    rGain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+    ring.connect(rGain);
+    rGain.connect(ctx.destination);
+    ring.start(now);
+    ring.stop(now + 0.09);
+
+    // 3. Sharp melee impact punch when blade connects with an enemy
+    if (hit) {
+      const punch = ctx.createOscillator();
+      punch.type = 'sine';
+      punch.frequency.setValueAtTime(195, now);
+      punch.frequency.exponentialRampToValueAtTime(58, now + 0.09);
+      const pGain = ctx.createGain();
+      pGain.gain.setValueAtTime(0.26, now);
+      pGain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+      punch.connect(pGain);
+      pGain.connect(ctx.destination);
+      punch.start(now);
+      punch.stop(now + 0.1);
+    }
+  }
+
+  public playWeaponCapture(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Crisp metallic two-step bolt rack & lock ("咔嚓-上膛")
+    const freqs = [960, 1480];
+    freqs.forEach((f, idx) => {
+      const t = now + idx * 0.075;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, t);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.62, t + 0.055);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.14, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.07);
+    });
   }
 
   public playSignalFlash(): void {
