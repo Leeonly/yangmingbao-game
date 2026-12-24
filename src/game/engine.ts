@@ -111,11 +111,14 @@ export const ROLL_DURATION = 0.24;
 export const ROLL_COOLDOWN = 1.5;
 export const RELOAD_DURATION = 1.3;
 export const GUNSHOT_ALERT_RADIUS = 320;
-export const PROXIMITY_SENSE_RADIUS = 65; // 360° close-quarters intuition ring
-export const COLLISION_ALERT_RADIUS = 35; // Physical brush / bump instant alert radius
-export const RUN_FOOTSTEP_RADIUS = 120; // Normal running footsteps hearing range
-export const SNEAK_FOOTSTEP_RADIUS = 36; // Quiet crouch / slow-walk footsteps (<40px)
-export const ROLL_LAND_SOUND_RADIUS = 160; // Land roll takeoff / landing acoustic radius
+export const PROXIMITY_SENSE_RADIUS = 0; // Disabled 360° close-quarters intuition ring
+export const COLLISION_ALERT_RADIUS = 20; // True physical face-to-face overlap radius (< 20px)
+export const REAR_STEALTH_ANGLE_MIN = (Math.PI * 2) / 3; // Rear 120° stealth backstab sector (±60° from straight behind)
+export const MAX_SUSPICION_GAIN_PER_SEC = 0.92; // Hard lock: max +92/100 per sec (~1.09s from 0 to "!")
+export const ENEMY_SMOOTH_TURN_SPEED = 6.3; // Smooth ~0.5s 180° rotation speed (rad/s)
+export const RUN_FOOTSTEP_RADIUS = 88; // Running footsteps investigation range (non-rear only, "?" only)
+export const SNEAK_FOOTSTEP_RADIUS = 0; // Crouch / slow-walk footsteps are silent
+export const ROLL_LAND_SOUND_RADIUS = 135; // Land roll takeoff / landing acoustic investigation radius ("?" only)
 export const GRENADE_HEAR_RADIUS = 650; // Screen-wide grenade & barrel explosion hearing radius
 export const TAKEDOWN_RANGE = 54;
 export const PLANT_RANGE = 42; // Distance to aircraft hitbox edge
@@ -2946,12 +2949,12 @@ export class GameEngine {
         p.waterNoiseTimer = 1.65;
         this.spawnWaterSplash(p.x, p.y, true);
         this.spawnFloatingText(p.x, p.y - 26, '浅滩翻滚水花太大！上岸再翻滚', '#bae6fd');
-        this.notifySoundInvestigation(p.x, p.y, WATER_SPLASH_HEAR_RANGE, 0.38);
+        this.notifySoundInvestigation(p.x, p.y, WATER_SPLASH_HEAR_RANGE, 0.18);
       } else {
         soundEngine.playRoll();
         this.spawnDustPuff(p.x, p.y, 7, '#94a3b8');
-        // Rolling on land emits a 160px acoustic cue alerting nearby unalerted patrols
-        this.notifySoundInvestigation(p.x, p.y, ROLL_LAND_SOUND_RADIUS, 0.34);
+        // Rolling on land emits an acoustic cue placing nearby patrols into "?" investigation (never instant "!")
+        this.notifySoundInvestigation(p.x, p.y, ROLL_LAND_SOUND_RADIUS, 0.14);
         this.waves.push({
           x: p.x,
           y: p.y,
@@ -2981,10 +2984,10 @@ export class GameEngine {
         p.rollRecoverTimer = 0.65; // Brief post-roll opening detectable by bayonet troopers
         if (currentlyInWater) {
           this.spawnWaterSplash(p.x, p.y, false);
-          this.notifySoundInvestigation(p.x, p.y, WATER_SPLASH_HEAR_RANGE, 0.34);
+          this.notifySoundInvestigation(p.x, p.y, WATER_SPLASH_HEAR_RANGE, 0.16);
         } else {
           this.spawnDustPuff(p.x, p.y, 5, '#64748b');
-          this.notifySoundInvestigation(p.x, p.y, ROLL_LAND_SOUND_RADIUS, 0.3);
+          this.notifySoundInvestigation(p.x, p.y, ROLL_LAND_SOUND_RADIUS, 0.12);
         }
       }
     } else if (mLen > 0) {
@@ -3004,14 +3007,11 @@ export class GameEngine {
       p.stepTimer += dt * (currentlyInWater || this.input.crouchHeld ? 6.2 : 10);
 
       // Differentiated footstep acoustics:
-      // - Normal running: 120px radius alerts unalerted patrols to halt & check
-      // - Crouch / slow-sneak: < 40px (36px) preserves silent backstab gameplay
+      // - Normal running: gentle "?" investigation only (never instant "!", ignored inside enemy rear 120° backstab cone)
+      // - Crouch / slow-sneak: completely silent for smooth backstabbing
       if (!isSneaking && this.runSoundTimer <= 0) {
-        this.runSoundTimer = 0.28;
-        this.notifySoundInvestigation(p.x, p.y, RUN_FOOTSTEP_RADIUS, 0.2);
-      } else if (isSneaking && !p.inSorghum && !currentlyInWater && this.runSoundTimer <= 0) {
-        this.runSoundTimer = 0.42;
-        this.notifySoundInvestigation(p.x, p.y, SNEAK_FOOTSTEP_RADIUS, 0.08);
+        this.runSoundTimer = 0.34;
+        this.notifySoundInvestigation(p.x, p.y, RUN_FOOTSTEP_RADIUS, 0.1, true);
       }
     }
     p.vx = dt > 0.0001 ? (p.x - prevPx) / dt : 0;
@@ -3376,7 +3376,7 @@ export class GameEngine {
           this.showRadioLine(this.currentLevel.dialogue.keyNodes.firstSentryDown, '营部电台', 3.4);
         }
 
-        if (!p.hasFirearm && target.kind !== 'sapper' && !capturedCorpse) {
+        if (this.currentLevel.id !== 1 && !p.hasFirearm && target.kind !== 'sapper' && !capturedCorpse) {
           capturedCorpse = target;
         }
       } else {
@@ -3415,6 +3415,7 @@ export class GameEngine {
           this.hitstopTimer = Math.max(this.hitstopTimer, 0.055);
           this.addShake(5.0);
           if (
+            this.currentLevel.id !== 1 &&
             target.kind !== 'sapper' &&
             !capturedCorpse &&
             (!p.hasFirearm || (p.magAmmo <= 0 && p.ammoReserve <= 0))
@@ -3512,23 +3513,28 @@ export class GameEngine {
     x: number,
     y: number,
     radius: number,
-    suspicionFloor = 0.22
+    suspicionFloor = 0.12,
+    isFootstep = false
   ): void {
+    if (radius <= 0) return;
+    // Cap initial sound suspicion nudge so patrols always start in "?" with >= 0.8s reaction window
+    const safeFloor = Math.min(0.2, Math.max(0.05, suspicionFloor));
     for (const e of this.enemies) {
       if (!e.alive || e.state !== 'patrol') continue;
       const d = dist(e.x, e.y, x, y);
       if (d <= radius) {
-        e.waitTimer = 0; // Immediately interrupt patrol idle pause and turn toward sound
+        const soundAngle = Math.atan2(y - e.y, x - e.x);
+        // Protect rear 120° stealth backstab approach: footsteps behind an enemy never make them spin around
+        if (isFootstep && Math.abs(angleDiff(e.angle, soundAngle)) >= REAR_STEALTH_ANGLE_MIN) {
+          continue;
+        }
+        e.waitTimer = 0; // Interrupt patrol idle pause and smoothly turn toward sound in updateEnemies
         e.investigatePos = { x, y };
         e.investigateScanTimer = 0;
         e.lookAtTarget = { x, y };
         e.lookAtTimer = Math.max(e.lookAtTimer, 2.5);
-        e.suspicion = Math.max(e.suspicion, suspicionFloor);
-        if (suspicionFloor >= 0.25) {
-          const soundAngle = Math.atan2(y - e.y, x - e.x);
-          e.angle = rotateToward(e.angle, soundAngle, 0.42);
-        }
-        if (!e.suspicionSoundPlayed && suspicionFloor >= 0.2) {
+        e.suspicion = Math.max(e.suspicion, safeFloor);
+        if (!e.suspicionSoundPlayed) {
           e.suspicionSoundPlayed = true;
           soundEngine.playSuspicionCue();
         }
@@ -3579,8 +3585,7 @@ export class GameEngine {
           e.investigateScanTimer = 0;
           e.lookAtTarget = { x, y };
           e.lookAtTimer = Math.max(e.lookAtTimer, 3.5);
-          e.suspicion = Math.max(e.suspicion, 0.52);
-          e.angle = rotateToward(e.angle, Math.atan2(y - e.y, x - e.x), 0.55);
+          e.suspicion = Math.max(e.suspicion, 0.2);
           if (!e.suspicionSoundPlayed) {
             e.suspicionSoundPlayed = true;
             soundEngine.playSuspicionCue();
@@ -3593,17 +3598,24 @@ export class GameEngine {
       }
     }
 
-    if (alertNearestPatrol && nearestPatrol) {
-      nearestPatrol.state = 'alert';
-      nearestPatrol.suspicion = 1;
-      nearestPatrol.alertPopTimer = 1.0;
-      nearestPatrol.rallyTarget = { x, y };
-      nearestPatrol.lastKnownPlayerPos = { x, y };
-      if (this.currentLevel.localAlertChaseDuration) {
-        nearestPatrol.chaseTimer = this.currentLevel.localAlertChaseDuration;
+    if (nearestPatrol) {
+      if (alertNearestPatrol) {
+        nearestPatrol.state = 'alert';
+        nearestPatrol.suspicion = 1;
+        nearestPatrol.alertPopTimer = 1.0;
+        nearestPatrol.rallyTarget = { x, y };
+        nearestPatrol.lastKnownPlayerPos = { x, y };
+        if (this.currentLevel.localAlertChaseDuration) {
+          nearestPatrol.chaseTimer = this.currentLevel.localAlertChaseDuration;
+        }
       }
       if (reasonText) {
-        this.spawnFloatingText(nearestPatrol.x, nearestPatrol.y - 26, reasonText, '#fca5a5');
+        this.spawnFloatingText(
+          nearestPatrol.x,
+          nearestPatrol.y - 26,
+          reasonText,
+          alertNearestPatrol ? '#fca5a5' : '#fde047'
+        );
       }
     }
   }
@@ -3767,7 +3779,7 @@ export class GameEngine {
 
     // 2ba. Downed armed enemy corpse weapon capture (when unarmed OR completely dry on ammo, press E!)
     let bestCorpse: Enemy | null = null;
-    if (!p.hasFirearm || (p.magAmmo <= 0 && p.ammoReserve <= 0)) {
+    if (this.currentLevel.id !== 1 && (!p.hasFirearm || (p.magAmmo <= 0 && p.ammoReserve <= 0))) {
       let bestCorpseDist = CORPSE_WEAPON_RANGE;
       for (const e of this.enemies) {
         if (e.alive || e.weaponLooted || e.kind === 'sapper') continue;
@@ -3913,8 +3925,8 @@ export class GameEngine {
           this.spawnImpactSparks(cx, cy, '#fef08a', 14);
           this.spawnImpactSparks(cx, cy, '#cbd5e1', 10);
           this.spawnFloatingText(cx, cy - 22, '铁丝网缺口已剪开！剪网声惊动了哨兵', '#4ade80');
-          // Level 3: wire-cutting acoustic wave attracts nearest 1 patrol soldier to inspect!
-          this.emitAcousticAlert(cx, cy, 320, true, '？铁丝网有异响！');
+          // Level 3: wire-cutting acoustic wave attracts nearest patrol soldier to investigate in "?" state (no instant "!")
+          this.emitAcousticAlert(cx, cy, 320, false, '？铁丝网有异响！');
           if (!this.wireCutRadioPlayed) {
             this.wireCutRadioPlayed = true;
             this.showRadioLine(this.currentLevel.dialogue.keyNodes.wireCut, '营部电台', 3.4);
@@ -4622,9 +4634,8 @@ export class GameEngine {
     e.lastKnownPlayerPos = { x: p.x, y: p.y };
     e.losLostTimer = 0;
     if (isCloseBump) {
-      // Snap rapidly toward bumping player and ready immediate counter-attack
-      e.angle = rotateToward(e.angle, aToP, Math.PI * 0.72);
-      e.fireCooldown = Math.min(e.fireCooldown, 0.24);
+      // Smooth turning handles rotation (~0.5s); only tighten response readiness
+      e.fireCooldown = Math.min(e.fireCooldown, 0.35);
     }
     soundEngine.playEnemySpotAlert();
 
@@ -4793,11 +4804,15 @@ export class GameEngine {
       // EVERY-FRAME PERCEPTION (never throttled by aiDecisionTimer):
       let dToP = dist(e.x, e.y, p.x, p.y);
       let aToP = Math.atan2(p.y - e.y, p.x - e.x);
+      let relAngleFromEnemy = Math.abs(angleDiff(e.angle, aToP));
+      // Rear 120° stealth backstab protection cone (±60° from straight behind)
+      let isBehindEnemy = relAngleFromEnemy >= REAR_STEALTH_ANGLE_MIN;
 
-      // 1) Direct physical collision / brushing shoulders (< 35px):
-      // Triggers INSTANT turn-around + "!" alert regardless of sneaking or sorghum, plus gentle push-apart!
+      // 1) True physical face-to-face overlap (< 20px):
+      // Only allows fast "!" trigger when genuinely overlapping from front/sides (NEVER from rear 120° backstab sector!)
       if (dToP < COLLISION_ALERT_RADIUS && hasLineOfSight(e.x, e.y, p.x, p.y, solidColliders)) {
-        const minSep = e.radius + p.radius + 4;
+        const wasBehindBeforePush = isBehindEnemy;
+        const minSep = COLLISION_ALERT_RADIUS;
         if (dToP < minSep) {
           const pushAngle = dToP > 0.01 ? aToP : e.angle;
           const overlap = minSep - dToP;
@@ -4819,13 +4834,17 @@ export class GameEngine {
 
           dToP = dist(e.x, e.y, p.x, p.y);
           aToP = Math.atan2(p.y - e.y, p.x - e.x);
+          relAngleFromEnemy = Math.abs(angleDiff(e.angle, aToP));
+          isBehindEnemy = relAngleFromEnemy >= REAR_STEALTH_ANGLE_MIN;
         }
 
-        if (e.state === 'patrol') {
-          this.triggerEnemyFullAlert(e, aToP, isLocalChaseMode, localChaseDur, '！贴脸撞见！', true);
-        } else {
-          e.angle = rotateToward(e.angle, aToP, 7.5 * dt);
-          e.fireCooldown = Math.min(e.fireCooldown, 0.26);
+        if (!wasBehindBeforePush) {
+          if (e.state === 'patrol') {
+            this.triggerEnemyFullAlert(e, aToP, isLocalChaseMode, localChaseDur, '！贴脸撞见！', true);
+          } else {
+            e.angle = rotateToward(e.angle, aToP, ENEMY_SMOOTH_TURN_SPEED * dt);
+            e.fireCooldown = Math.min(e.fireCooldown, 0.26);
+          }
         }
       }
 
@@ -4835,26 +4854,23 @@ export class GameEngine {
         : e.visionRange;
       const effectiveFov = e.vigilantTimer > 0 ? e.visionFov * 1.45 : e.visionFov;
 
-      // 2) 360° Close-Quarters Intuition Ring (65px) + Distance-Weighted Forward Vision Cone (every frame)
-      let sensingPlayerClose360 = false;
+      // 2) Forward Vision Cone Perception (360° intuition ring removed; strict per-frame suspicion rate lock)
+      let seesPlayerInCone = false;
       if (e.state === 'patrol') {
         const hasVisionLos =
-          dToP <= Math.max(effectivePatrolVision, PROXIMITY_SENSE_RADIUS) &&
+          dToP <= effectivePatrolVision &&
           hasLineOfSight(e.x, e.y, p.x, p.y, visionBlockers);
 
-        // 360° close intuition ring: triggers within 65px whenever player is NOT sneaking/slow-walking
-        sensingPlayerClose360 =
-          !p.sneaking && dToP <= PROXIMITY_SENSE_RADIUS && hasVisionLos;
-
-        const seesPlayerInCone =
+        seesPlayerInCone =
           (this.alertStatus === 'STEALTH' || isLocalChaseMode) &&
+          !isBehindEnemy &&
           dToP <= effectivePatrolVision &&
-          Math.abs(angleDiff(e.angle, aToP)) <= effectiveFov * 0.5 &&
+          relAngleFromEnemy <= effectiveFov * 0.5 &&
           hasVisionLos;
 
-        if (seesPlayerInCone || sensingPlayerClose360) {
+        if (seesPlayerInCone) {
           // Level 1: being swept by a patrol flashlight interrupts & resets active recon marking!
-          if (seesPlayerInCone && p.markingReconId && this.currentLevel.id === 1) {
+          if (p.markingReconId && this.currentLevel.id === 1) {
             const activeRp = this.reconPoints.find((rp) => rp.id === p.markingReconId);
             if (activeRp && !activeRp.marked && activeRp.progress > 0) {
               activeRp.progress = 0;
@@ -4865,38 +4881,32 @@ export class GameEngine {
           }
 
           let fillRate = 0;
-          if (seesPlayerInCone) {
-            const farThreshold = effectivePatrolVision * 0.65;
-            if (dToP < 100) {
-              const tClose = 1 - clamp(dToP / 100, 0, 1);
-              fillRate = 1.8 + tClose * 0.6;
-            } else if (dToP <= farThreshold) {
-              const tMid = 1 - clamp((dToP - 100) / Math.max(1, farThreshold - 100), 0, 1);
-              fillRate = 1.2 + tMid * 0.25;
-            } else {
-              const tFar =
-                1 -
-                clamp(
-                  (dToP - farThreshold) / Math.max(1, effectivePatrolVision - farThreshold),
-                  0,
-                  1
-                );
-              fillRate = 1.0 + tFar * 0.2;
-            }
+          const farThreshold = effectivePatrolVision * 0.65;
+          if (dToP < 100) {
+            const tClose = 1 - clamp(dToP / 100, 0, 1);
+            fillRate = 0.86 + tClose * 0.1;
+          } else if (dToP <= farThreshold) {
+            const tMid = 1 - clamp((dToP - 100) / Math.max(1, farThreshold - 100), 0, 1);
+            fillRate = 0.8 + tMid * 0.1;
+          } else {
+            const tFar =
+              1 -
+              clamp(
+                (dToP - farThreshold) / Math.max(1, effectivePatrolVision - farThreshold),
+                0,
+                1
+              );
+            fillRate = 0.7 + tFar * 0.12;
           }
 
-          if (sensingPlayerClose360) {
-            e.waitTimer = 0;
-            e.suspicion = Math.max(e.suspicion, 0.28);
-            const proxT = 1 - clamp(dToP / PROXIMITY_SENSE_RADIUS, 0, 1);
-            fillRate = Math.max(fillRate, 2.4 + proxT * 0.8);
-          }
+          // Extra 20% vision slowdown on Level 1 for generous stealth/melee windows
+          const levelSpeedMult = this.currentLevel.id === 1 ? 0.8 : 1.0;
+          fillRate *= levelSpeedMult;
 
-          if (this.currentLevel.id === 1) {
-            fillRate *= 0.8;
-          }
-
-          e.suspicion = Math.min(1, e.suspicion + dt * fillRate);
+          // Hard single-frame suspicion gain cap: max 0.92/sec (92/100 per sec -> >= ~1.09s from 0 to "!")
+          const maxFrameGain = MAX_SUSPICION_GAIN_PER_SEC * levelSpeedMult * dt;
+          const deltaSuspicion = Math.min(dt * fillRate, maxFrameGain);
+          e.suspicion = Math.min(1, e.suspicion + deltaSuspicion);
 
           if (!e.suspicionSoundPlayed && e.suspicion >= 0.04) {
             e.suspicionSoundPlayed = true;
@@ -4909,7 +4919,7 @@ export class GameEngine {
               aToP,
               isLocalChaseMode,
               localChaseDur,
-              sensingPlayerClose360 && !seesPlayerInCone ? '！身后有人！' : '！发现目标，包抄！',
+              '！发现目标，包抄！',
               false
             );
           }
@@ -4939,15 +4949,11 @@ export class GameEngine {
 
       if (e.state === 'patrol') {
         e.aimTimer = 0;
-        if (
-          sensingPlayerClose360 ||
-          (e.suspicion > 0.02 &&
-            dToP <= Math.max(effectivePatrolVision + 40, PROXIMITY_SENSE_RADIUS + 20) &&
-            hasLineOfSight(e.x, e.y, p.x, p.y, visionBlockers))
-        ) {
-          e.angle = rotateToward(e.angle, aToP, 7.0 * dt);
+        if (seesPlayerInCone) {
+          // Smoothly track visible target in vision cone (~0.5s for 180°) while "?" fills
+          e.angle = rotateToward(e.angle, aToP, ENEMY_SMOOTH_TURN_SPEED * dt);
         } else if (e.investigatePos) {
-          // Acoustic Investigation state: immediately turn & walk over to last heard sound, scan 2.5s, then return to patrol
+          // Acoustic Investigation state: smoothly turn & walk over to last heard sound, scan 2.5s, then return to patrol
           const dSound = dist(e.x, e.y, e.investigatePos.x, e.investigatePos.y);
           if (dSound <= 28 || e.investigateScanTimer > 0) {
             if (e.investigateScanTimer <= 0) {
@@ -4962,7 +4968,7 @@ export class GameEngine {
             }
           } else {
             const targetA = Math.atan2(e.investigatePos.y - e.y, e.investigatePos.x - e.x);
-            e.angle = rotateToward(e.angle, targetA, 6.5 * dt);
+            e.angle = rotateToward(e.angle, targetA, ENEMY_SMOOTH_TURN_SPEED * dt);
             let moveAngle = targetA;
             const probeX = e.x + Math.cos(moveAngle) * 26;
             const probeY = e.y + Math.sin(moveAngle) * 26;
@@ -4979,10 +4985,10 @@ export class GameEngine {
             e.stepTimer += dt * 7;
           }
         } else if (e.lookAtTimer > 0 && e.lookAtTarget) {
-          // Briskly turn toward an acoustic distraction (e.g. village dog bark, gunshot, roll)
+          // Smoothly turn toward an acoustic distraction (e.g. village dog bark, gunshot, roll)
           e.lookAtTimer = Math.max(0, e.lookAtTimer - dt);
           const lookAngle = Math.atan2(e.lookAtTarget.y - e.y, e.lookAtTarget.x - e.x);
-          e.angle = rotateToward(e.angle, lookAngle, 6.5 * dt);
+          e.angle = rotateToward(e.angle, lookAngle, ENEMY_SMOOTH_TURN_SPEED * dt);
           if (e.lookAtTimer <= 0) {
             e.lookAtTarget = null;
           }
@@ -5001,7 +5007,7 @@ export class GameEngine {
               e.waitTimer = e.waitDuration;
             } else {
               const targetA = Math.atan2(wp.y - e.y, wp.x - e.x);
-              e.angle = rotateToward(e.angle, targetA, 6.5 * dt);
+              e.angle = rotateToward(e.angle, targetA, ENEMY_SMOOTH_TURN_SPEED * dt);
               const pos: Vec2 = {
                 x: e.x + Math.cos(targetA) * e.speed * dt,
                 y: e.y + Math.sin(targetA) * e.speed * dt,
