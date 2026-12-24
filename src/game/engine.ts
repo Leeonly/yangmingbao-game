@@ -445,7 +445,7 @@ export class GameEngine {
     const initMode =
       this.currentLevel.combatMode ??
       (this.currentLevel.allowShooting === false ? 'recon_only' : 'firearm');
-    const startsWithFirearm = initMode === 'firearm';
+    const startsWithFirearm = this.currentLevel.id !== 1 && initMode === 'firearm';
     return {
       x: spawn.x,
       y: spawn.y,
@@ -3256,6 +3256,7 @@ export class GameEngine {
   }
 
   private seizeEnemyWeapon(enemy: Enemy): void {
+    if (this.currentLevel.id === 1) return;
     const p = this.player;
     enemy.weaponLooted = true;
     const wasUnarmed = !p.hasFirearm;
@@ -4823,7 +4824,7 @@ export class GameEngine {
         if (e.state === 'patrol') {
           this.triggerEnemyFullAlert(e, aToP, isLocalChaseMode, localChaseDur, '！贴脸撞见！', true);
         } else {
-          e.angle = rotateToward(e.angle, aToP, 24 * dt);
+          e.angle = rotateToward(e.angle, aToP, 7.5 * dt);
           e.fireCooldown = Math.min(e.fireCooldown, 0.26);
         }
       }
@@ -4867,15 +4868,12 @@ export class GameEngine {
           if (seesPlayerInCone) {
             const farThreshold = effectivePatrolVision * 0.65;
             if (dToP < 100) {
-              // Close range (<100px in vision cone): near-instant (~0.24-0.35s to "!")
               const tClose = 1 - clamp(dToP / 100, 0, 1);
-              fillRate = 2.85 + tClose * 1.45;
+              fillRate = 1.8 + tClose * 0.6;
             } else if (dToP <= farThreshold) {
-              // Mid range: ~1.8x accelerated suspicion gain
               const tMid = 1 - clamp((dToP - 100) / Math.max(1, farThreshold - 100), 0, 1);
-              fillRate = 1.85 + tMid * 0.72;
+              fillRate = 1.2 + tMid * 0.25;
             } else {
-              // Far edge: fair buildup leaving reaction time to duck behind cover
               const tFar =
                 1 -
                 clamp(
@@ -4883,16 +4881,19 @@ export class GameEngine {
                   0,
                   1
                 );
-              fillRate = 0.85 + tFar * 0.58;
+              fillRate = 1.0 + tFar * 0.2;
             }
           }
 
           if (sensingPlayerClose360) {
-            // Immediately flash "?" and whip around in 0.15~0.3s!
             e.waitTimer = 0;
             e.suspicion = Math.max(e.suspicion, 0.28);
             const proxT = 1 - clamp(dToP / PROXIMITY_SENSE_RADIUS, 0, 1);
-            fillRate = Math.max(fillRate, 3.6 + proxT * 1.4);
+            fillRate = Math.max(fillRate, 2.4 + proxT * 0.8);
+          }
+
+          if (this.currentLevel.id === 1) {
+            fillRate *= 0.8;
           }
 
           e.suspicion = Math.min(1, e.suspicion + dt * fillRate);
@@ -4944,8 +4945,7 @@ export class GameEngine {
             dToP <= Math.max(effectivePatrolVision + 40, PROXIMITY_SENSE_RADIUS + 20) &&
             hasLineOfSight(e.x, e.y, p.x, p.y, visionBlockers))
         ) {
-          // Pause patrol and whip around briskly (~0.15s for 180°) while "?" fills
-          e.angle = rotateToward(e.angle, aToP, 21 * dt);
+          e.angle = rotateToward(e.angle, aToP, 7.0 * dt);
         } else if (e.investigatePos) {
           // Acoustic Investigation state: immediately turn & walk over to last heard sound, scan 2.5s, then return to patrol
           const dSound = dist(e.x, e.y, e.investigatePos.x, e.investigatePos.y);
@@ -4962,7 +4962,7 @@ export class GameEngine {
             }
           } else {
             const targetA = Math.atan2(e.investigatePos.y - e.y, e.investigatePos.x - e.x);
-            e.angle = rotateToward(e.angle, targetA, 16 * dt);
+            e.angle = rotateToward(e.angle, targetA, 6.5 * dt);
             let moveAngle = targetA;
             const probeX = e.x + Math.cos(moveAngle) * 26;
             const probeY = e.y + Math.sin(moveAngle) * 26;
@@ -4982,7 +4982,7 @@ export class GameEngine {
           // Briskly turn toward an acoustic distraction (e.g. village dog bark, gunshot, roll)
           e.lookAtTimer = Math.max(0, e.lookAtTimer - dt);
           const lookAngle = Math.atan2(e.lookAtTarget.y - e.y, e.lookAtTarget.x - e.x);
-          e.angle = rotateToward(e.angle, lookAngle, 16 * dt);
+          e.angle = rotateToward(e.angle, lookAngle, 6.5 * dt);
           if (e.lookAtTimer <= 0) {
             e.lookAtTarget = null;
           }
@@ -5001,7 +5001,7 @@ export class GameEngine {
               e.waitTimer = e.waitDuration;
             } else {
               const targetA = Math.atan2(wp.y - e.y, wp.x - e.x);
-              e.angle = rotateToward(e.angle, targetA, 9.5 * dt);
+              e.angle = rotateToward(e.angle, targetA, 6.5 * dt);
               const pos: Vec2 = {
                 x: e.x + Math.cos(targetA) * e.speed * dt,
                 y: e.y + Math.sin(targetA) * e.speed * dt,
@@ -5236,8 +5236,7 @@ export class GameEngine {
         const navAngle = Math.atan2(navTargetY - e.y, navTargetX - e.x);
 
         // Crisp angular turn speed: ~20 rad/s rotates 180° in ~0.15s (gunner slightly heavier at 10.5 rad/s)
-        const turnRate =
-          e.kind === 'gunner' ? 10.5 : e.kind === 'officer' || isBayonetRushing ? 22.0 : 20.0;
+        const turnRate = 7.0;
 
         // Infantry holds steady while in 0.4s red-line aiming phase
         const isInfantryAiming = e.kind === 'infantry' && e.aimTimer > 0 && e.reloadRushTimer <= 0;
@@ -5248,7 +5247,7 @@ export class GameEngine {
           } else if (e.kind === 'gunner' && e.suppressTimer > 0 && e.suppressTarget) {
             const supA = Math.atan2(e.suppressTarget.y - e.y, e.suppressTarget.x - e.x);
             const sweep = Math.sin(this.time * 5.2 + e.scanPhase) * 0.22;
-            e.angle = rotateToward(e.angle, supA + sweep, 10.5 * dt);
+            e.angle = rotateToward(e.angle, supA + sweep, 6.5 * dt);
           } else if ((isLocalChaseMode || lostTrack) && !canSeePlayer && distToNav < 26) {
             // Reached last known position after losing LOS: sweep left-right searching!
             e.angle += Math.sin(this.time * 4.8 + e.scanPhase) * 2.5 * dt;

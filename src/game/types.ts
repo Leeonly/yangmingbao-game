@@ -434,9 +434,6 @@ export interface Player {
   meleeAngle: number;
   meleeSwingDir: number;
   hasFirearm: boolean;
-  activeWeaponMode: 'firearm' | 'melee';
-  capturedWeapon: boolean;
-  weaponToastText: string | null;
   capturedWeapon: boolean;
   plantingAircraftId: string | null;
   markingReconId: string | null;
@@ -760,6 +757,9 @@ export interface HudSnapshot {
   isReloading: boolean;
   reloadProgress: number;
   hasFirearm: boolean;
+  activeWeaponMode: 'firearm' | 'melee';
+  capturedWeapon: boolean;
+  weaponToastText: string | null;
   bridgeDestroyed: boolean;
   hasDefenseBridge: boolean;
   defenseBridgeHp: number;

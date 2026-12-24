@@ -6419,16 +6419,27 @@ export class GameRenderer {
       this.drawPlayerSprite(ctx, p, combatMode, engine.time);
     }
 
-    // Melee silent takedown / blade defense slash arc
+    // Melee silent takedown / blade defense slash arc with curved white blade trail
     if (p.meleeFlash > 0) {
+      const alpha = Math.max(0, p.meleeFlash / p.meleeDuration);
       ctx.save();
       ctx.translate(Math.round(p.x), Math.round(p.y));
       ctx.rotate(p.meleeAngle);
-      ctx.strokeStyle = '#e0f2fe';
-      ctx.lineWidth = 3;
+      
+      // Outer white glowing blade trail
+      ctx.strokeStyle = `rgba(255, 255, 255, ${(alpha * 0.48).toFixed(2)})`;
+      ctx.lineWidth = 5.5;
       ctx.beginPath();
-      ctx.arc(8, 0, 18, -0.9, 0.9);
+      ctx.arc(10, 0, 21, -1.15, 1.15);
       ctx.stroke();
+
+      // Bright core curved blade slash arc
+      ctx.strokeStyle = `rgba(224, 242, 254, ${alpha.toFixed(2)})`;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(8, 0, 18, -0.95, 0.95);
+      ctx.stroke();
+
       ctx.restore();
     }
 
