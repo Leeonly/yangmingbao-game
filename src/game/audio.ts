@@ -46,8 +46,13 @@ class SoundEngine {
     return this.bgm.muted;
   }
 
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+    this.bgm.setMuted(muted);
+  }
+
   public toggleMute(): boolean {
-    this.muted = !this.muted;
+    this.setMuted(!this.muted);
     return this.muted;
   }
 
@@ -1100,6 +1105,113 @@ class SoundEngine {
     g.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.032);
+  }
+
+  public playRicochet(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Crisp metallic ricochet "ping-zing!" when rifle rounds bounce off frontal truck armor
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    const startF = 2400 + Math.random() * 550;
+    osc.frequency.setValueAtTime(startF, now);
+    osc.frequency.exponentialRampToValueAtTime(760, now + 0.16);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.15, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.19);
+  }
+
+  public playBayonetCharge(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.noiseBuffer) return;
+    const now = ctx.currentTime;
+    // Steel bayonet glint scrape + urgent rising alert chirp
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(420, now);
+    osc.frequency.exponentialRampToValueAtTime(980, now + 0.12);
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.value = 1100;
+    hp.Q.value = 2.0;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.11, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    osc.connect(hp);
+    hp.connect(g);
+    g.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.16);
+  }
+
+  public playTruckHorn(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Menacing low diesel armored truck horn + engine rumble
+    [0, 0.28].forEach((off, idx) => {
+      const t = now + off;
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      osc1.type = 'sawtooth';
+      osc2.type = 'sawtooth';
+      osc1.frequency.setValueAtTime(146.8, t);
+      osc2.frequency.setValueAtTime(185.0, t);
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 460;
+      const g = ctx.createGain();
+      const dur = idx === 0 ? 0.22 : 0.48;
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.16, t + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      osc1.connect(lp);
+      osc2.connect(lp);
+      lp.connect(g);
+      g.connect(ctx.destination);
+      osc1.start(t);
+      osc2.start(t);
+      osc1.stop(t + dur + 0.02);
+      osc2.stop(t + dur + 0.02);
+    });
+  }
+
+  public playBridgeHit(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.noiseBuffer) return;
+    const now = ctx.currentTime;
+    // Heavy wooden timber crunch + low thud
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(125, now);
+    sub.frequency.exponentialRampToValueAtTime(42, now + 0.18);
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.2, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    sub.connect(sg);
+    sg.connect(ctx.destination);
+    sub.start(now);
+    sub.stop(now + 0.22);
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 780;
+    bp.Q.value = 1.4;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.16, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    noise.connect(bp);
+    bp.connect(ng);
+    ng.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + 0.18);
   }
 
   public playDefeat(): void {

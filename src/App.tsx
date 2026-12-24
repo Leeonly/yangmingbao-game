@@ -22,11 +22,14 @@ import {
   Radio,
   RotateCcw,
   Shield,
+  Smartphone,
+  Trash2,
   Volume2,
   VolumeX,
   Zap,
   ZapOff,
 } from 'lucide-react';
+import { MobileControls } from './components/MobileControls';
 import { GameEngine, VIEWPORT_HEIGHT, VIEWPORT_WIDTH } from './game/engine';
 import {
   DEFAULT_LEVEL_ID,
@@ -37,6 +40,13 @@ import {
 } from './game/levels';
 import { GameRenderer } from './game/renderer';
 import type { HudSnapshot, LevelConfig } from './game/types';
+import {
+  isLevelUnlockedInSave,
+  loadSave,
+  recordLevelVictory,
+  resetSave,
+  type GameSaveData,
+} from './save';
 
 const DEFAULT_LEVEL = getLevelById(DEFAULT_LEVEL_ID);
 
@@ -245,6 +255,25 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const rendererRef = useRef<GameRenderer | null>(null);
+  const [saveData, setSaveData] = useState<GameSaveData>(() => loadSave());
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const showResetConfirmRef = useRef(false);
+  showResetConfirmRef.current = showResetConfirm;
+
+  // Detect touch/mobile devices so virtual controls stay strictly hidden on desktop
+  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    const hasTouch =
+      (navigator.maxTouchPoints ?? 0) > 0 || 'ontouchstart' in window;
+    // Require coarse pointer OR narrow mobile viewport so touch-laptops using mouse stay clean until touched
+    return coarse || (hasTouch && Math.min(window.innerWidth, window.innerHeight) <= 920);
+  });
+  const [isPortrait, setIsPortrait] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.innerHeight > window.innerWidth;
+  });
+  const [portraitDismissed, setPortraitDismissed] = useState(false);
 
   const [hud, setHud] = useState<HudSnapshot>({
     phase: 'TITLE',
@@ -335,11 +364,34 @@ export default function App() {
     chainExplosions: 0,
     extractionReady: false,
     rollReadyRatio: 1,
+    rollCooldownLeft: 0,
+    interactPrompt: null,
     rapidFireLeft: 0,
     playerNearTopLeft: true,
     alarmFlash: 0,
-    muted: false,
-    bgmMuted: false,
+    muted: saveData.settings.isMuted,
+    bgmMuted: saveData.settings.isMuted,
+    hasDefenseBridge: false,
+    defenseBridgeHp: 0,
+    defenseBridgeMaxHp: 100,
+    armoredTruckActive: false,
+    armoredTruckHp: 0,
+    armoredTruckMaxHp: 100,
+    armoredTruckDestroyed: false,
+    allyKneeling: false,
+    hasFireFront: false,
+    fireFrontX: -100,
+    riverHoldActive: false,
+    riverHoldCountdown: 0,
+    riverHoldDuration: 0,
+    isEndlessLevel: false,
+    endlessWave: 1,
+    endlessBest: {
+      bestTime: saveData.endlessBest.bestSurvivalSeconds,
+      bestKills: saveData.endlessBest.bestKills,
+      bestWave: saveData.endlessBest.bestWave,
+    },
+    endlessNewRecord: false,
   });
 
   // Title screen view toggle (6-chapter campaign selector vs tactical/enemy guide) & chapter notices
@@ -411,14 +463,29 @@ export default function App() {
 
   const handleSelectChapter = useCallback(
     (level: LevelConfig) => {
-      if (level.unlocked && level.playable) {
+      if (!level.playable) {
+        flashNotice(setChapterNotice, '该章节暂未开放');
+        return;
+      }
+      if (isLevelUnlockedInSave(level.id, saveData)) {
         handleStartLevel(level.id);
       } else {
-        flashNotice(setChapterNotice, '该章节暂未开放');
+        flashNotice(
+          setChapterNotice,
+          `尚未解锁：请先通关第 ${Math.max(1, level.id - 1)} 关后开放本章节`
+        );
       }
     },
-    [flashNotice, handleStartLevel]
+    [flashNotice, handleStartLevel, saveData]
   );
+
+  const handleConfirmResetProgress = useCallback(() => {
+    const fresh = resetSave();
+    setSaveData(fresh);
+    setShowResetConfirm(false);
+    engineRef.current?.syncFromResetSave();
+    flashNotice(setChapterNotice, '已清空本地存档，进度已重置为第 1 关。');
+  }, [flashNotice]);
 
   const handleRestart = useCallback(() => {
     setDebriefNotice(null);
@@ -431,6 +498,7 @@ export default function App() {
     setChapterNotice(null);
     setDebriefNotice(null);
     setTitleTab('chapters');
+    setSaveData(loadSave());
     engineRef.current?.returnToTitle();
   }, []);
 
@@ -459,18 +527,43 @@ export default function App() {
 
   const handleToggleMute = useCallback(() => {
     engineRef.current?.toggleMute();
+    setSaveData(loadSave());
   }, []);
 
   const handleToggleBgmMute = useCallback(() => {
     engineRef.current?.toggleBgmMute();
   }, []);
 
+  // Auto-save campaign victory records (L1-L6) & sync endless best records (L7) on phase transition
+  const lastSavedPhaseRef = useRef<HudSnapshot['phase']>('TITLE');
+  useEffect(() => {
+    const prev = lastSavedPhaseRef.current;
+    if (hud.phase === 'VICTORY' && prev !== 'VICTORY' && !hud.isEndlessLevel) {
+      const report = computeBattleReport(hud);
+      if (report.grade !== '败') {
+        const clearTimeSec = hud.isDefenseLevel
+          ? Math.max(0, hud.defenseDuration - hud.defenseCountdown)
+          : hud.elapsedTime;
+        const updated = recordLevelVictory(
+          hud.levelId,
+          report.grade,
+          clearTimeSec,
+          hud.coreIntelStolen
+        );
+        setSaveData(updated);
+      }
+    } else if (hud.phase === 'DEFEAT' && prev !== 'DEFEAT' && hud.isEndlessLevel) {
+      setSaveData(loadSave());
+    }
+    lastSavedPhaseRef.current = hud.phase;
+  }, [hud]);
+
   // Auto-expand for 4s on entering PLAYING, or 3s with highlight whenever any objective status changes
   useEffect(() => {
     const objSig = hud.objectives
       .map(
         (o) =>
-          `${o.id}:${o.id === 'obj_hold_line' ? 0 : o.current}:${o.completed ? 1 : 0}:${o.locked ? 1 : 0}:${o.id === 'obj_officer' ? (o.badgeText ?? '') : ''}`
+          `${o.id}:${o.id === 'obj_hold_line' || o.id === 'obj_endless_survive' ? 0 : o.current}:${o.completed ? 1 : 0}:${o.locked ? 1 : 0}:${o.id === 'obj_officer' ? (o.badgeText ?? '') : ''}`
       )
       .join('|');
 
@@ -487,6 +580,34 @@ export default function App() {
 
     prevPhaseRef.current = hud.phase;
   }, [hud.phase, hud.objectives, triggerHudAutoExpand]);
+
+  useEffect(() => {
+    const checkViewport = () => {
+      const portrait = window.innerHeight > window.innerWidth;
+      setIsPortrait(portrait);
+      if (!portrait) {
+        setPortraitDismissed(false);
+      }
+    };
+    const onFirstTouchPointer = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        setIsTouchDevice(true);
+        if (engineRef.current) {
+          engineRef.current.input.touchActive = true;
+        }
+      }
+    };
+
+    checkViewport();
+    window.addEventListener('resize', checkViewport);
+    window.addEventListener('orientationchange', checkViewport);
+    window.addEventListener('pointerdown', onFirstTouchPointer, { passive: true });
+    return () => {
+      window.removeEventListener('resize', checkViewport);
+      window.removeEventListener('orientationchange', checkViewport);
+      window.removeEventListener('pointerdown', onFirstTouchPointer);
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -588,6 +709,7 @@ export default function App() {
 
       if (code === 'KeyM' && !e.repeat) {
         engine.toggleMute();
+        setSaveData(loadSave());
       }
 
       if (code === 'KeyR' && !e.repeat) {
@@ -599,6 +721,7 @@ export default function App() {
       }
 
       if ((code === 'Enter' || isSpace) && !e.repeat) {
+        if (showResetConfirmRef.current) return;
         if (engine.phase === 'TITLE' || engine.phase === 'VICTORY' || engine.phase === 'DEFEAT') {
           restartRef.current();
         } else if (engine.phase === 'PAUSED') {
@@ -645,6 +768,7 @@ export default function App() {
     if (rect.width <= 0 || rect.height <= 0) return;
     const sx = ((clientX - rect.left) / rect.width) * engine.viewWidth;
     const sy = ((clientY - rect.top) / rect.height) * engine.viewHeight;
+    engine.input.touchActive = false;
     engine.input.mouseScreenX = sx;
     engine.input.mouseScreenY = sy;
     engine.input.mouseX = sx + engine.cameraX;
@@ -655,9 +779,9 @@ export default function App() {
   const isAlert = hud.alertStatus === 'ALERT';
 
   return (
-    <div className="w-screen h-screen bg-[#0b1018] text-slate-100 flex flex-col select-none overflow-hidden">
+    <div className="w-screen h-[100dvh] bg-[#0b1018] text-slate-100 flex flex-col select-none overflow-hidden">
       {/* Top Bar: Left HUD (HP + Alert Status), Center Title & Controls Summary, Right Functional Actions */}
-      <header className="h-12 shrink-0 px-4 lg:px-6 border-b border-slate-800/80 bg-[#0e1520] flex items-center justify-between gap-6">
+      <header className="safe-area-header min-h-12 shrink-0 px-3 sm:px-4 lg:px-6 border-b border-slate-800/80 bg-[#0e1520] flex items-center justify-between gap-2 sm:gap-6 z-40">
         {/* Top-Left HUD: Health (3 blocks) + Current Status */}
         <div className="flex items-center gap-5 shrink-0">
           <div className="flex items-center gap-2.5" aria-label={`血量 ${hud.hp} / ${hud.maxHp}`}>
@@ -692,40 +816,53 @@ export default function App() {
             <span className="text-xs text-slate-400">状态</span>
             <span
               className={`text-xs font-semibold tracking-wide ${
-                hud.isEscortLevel && hud.phase === 'PLAYING'
-                  ? hud.allyLagging || hud.allyHp <= 2
-                    ? 'text-red-400'
-                    : 'text-orange-400'
-                  : hud.isDefenseLevel && hud.phase === 'PLAYING'
-                    ? hud.defenseCountdown <= 15 || hud.defenseBreaches >= 3
+                hud.isEndlessLevel && hud.phase === 'PLAYING'
+                  ? 'text-red-400'
+                  : hud.isEscortLevel && hud.phase === 'PLAYING'
+                    ? hud.riverHoldActive || hud.allyKneeling || hud.allyLagging || hud.allyHp <= 2
                       ? 'text-red-400'
                       : 'text-orange-400'
-                    : isAlert
-                      ? 'text-red-400'
-                      : hud.inWater && hud.phase === 'PLAYING'
-                        ? 'text-sky-300'
-                        : hud.inSorghum && hud.phase === 'PLAYING'
-                          ? 'text-lime-300'
-                          : 'text-emerald-400'
+                    : hud.isDefenseLevel && hud.phase === 'PLAYING'
+                      ? hud.armoredTruckActive ||
+                        (hud.hasDefenseBridge && hud.defenseBridgeHp <= 40) ||
+                        hud.defenseCountdown <= 15 ||
+                        hud.defenseBreaches >= 3
+                        ? 'text-red-400'
+                        : 'text-orange-400'
+                      : isAlert
+                        ? 'text-red-400'
+                        : hud.inWater && hud.phase === 'PLAYING'
+                          ? 'text-sky-300'
+                          : hud.inSorghum && hud.phase === 'PLAYING'
+                            ? 'text-lime-300'
+                            : 'text-emerald-400'
               }`}
             >
-              {hud.isEscortLevel && hud.phase === 'PLAYING'
-                ? hud.allyLagging
-                  ? '战友掉队！'
-                  : `火海突围 · ${hud.breakoutProgressPct}%`
-                : hud.isDefenseLevel && hud.phase === 'PLAYING'
-                  ? `阻击战 · 第${hud.defenseWave}波`
-                  : isAlert
-                    ? hud.totalReconPoints > 0 || hud.isRiverLevel
-                      ? '敌军搜捕中'
-                      : '警报已触发'
-                    : hud.inWater && hud.phase === 'PLAYING'
-                      ? '涉水潜行'
-                      : hud.inSorghum && hud.phase === 'PLAYING'
-                        ? hud.isRiverLevel
-                          ? '芦苇隐蔽'
-                          : '高粱地隐蔽'
-                        : '潜行中'}
+              {hud.isEndlessLevel && hud.phase === 'PLAYING'
+                ? `无尽死战 · 第${hud.endlessWave}波`
+                : hud.isEscortLevel && hud.phase === 'PLAYING'
+                  ? hud.riverHoldActive
+                    ? `河岸死守 · ${Math.ceil(hud.riverHoldCountdown)}s`
+                    : hud.allyKneeling
+                      ? '战友半跪！按E拉起'
+                      : hud.allyLagging
+                        ? '战友掉队！'
+                        : `火海突围 · ${hud.breakoutProgressPct}%`
+                  : hud.isDefenseLevel && hud.phase === 'PLAYING'
+                    ? hud.armoredTruckActive
+                      ? '装甲卡车来袭！'
+                      : `阻击战 · 第${hud.defenseWave}波`
+                    : isAlert
+                      ? hud.totalReconPoints > 0 || hud.isRiverLevel
+                        ? '敌军搜捕中'
+                        : '警报已触发'
+                      : hud.inWater && hud.phase === 'PLAYING'
+                        ? '涉水潜行'
+                        : hud.inSorghum && hud.phase === 'PLAYING'
+                          ? hud.isRiverLevel
+                            ? '芦苇隐蔽'
+                            : '高粱地隐蔽'
+                          : '潜行中'}
             </span>
           </div>
 
@@ -775,22 +912,24 @@ export default function App() {
             ·
           </span>
           <p className="text-xs text-slate-400 truncate hidden lg:block">
-            {hud.isEscortLevel
-              ? 'WASD 移动 · 左键 射击 · R 换弹 · 右键/G 手榴弹 · E 扶战友 · Shift/空格 翻滚 · M 静音'
-              : hud.isDefenseLevel
-                ? 'WASD 移动 · 左键 射击 · R 换弹 · 右键/G 手榴弹 · E 补给/炸油桶 · Shift/空格 翻滚 · M 静音'
-                : hud.combatMode === 'stealth_blade'
-                  ? 'WASD 移动 · E 绕后暗杀/发绿光信号 · 左键 近战防身 · Shift/空格 翻滚 · M 静音'
-                  : hud.combatMode === 'recon_only'
-                    ? 'WASD 移动 · E 按住标记/摸哨/窃密 · Shift/空格 翻滚 · 严禁鸣枪 · M 静音'
-                    : hud.isWireTrenchLevel
-                      ? 'WASD 移动 · 左键 射击 · R 换弹 · 右键/G 手榴弹 · E 剪网/断电/炸碉堡 · Shift/空格 翻滚'
-                      : 'WASD 移动 · 左键 射击 · R 换弹 · 右键/G 手榴弹 · E 交互/暗杀/装药 · Shift/空格 翻滚'}
+            {hud.isEndlessLevel
+              ? 'WASD 移动 · 左键 射击 · R 换弹 · 右键/G 手榴弹 · E 点油桶 · Shift/空格 翻滚 · M 静音'
+              : hud.isEscortLevel
+                ? 'WASD 移动 · 左键 射击 · R 换弹 · 右键/G 手榴弹 · E 拉起/扶战友 · Shift/空格 翻滚 · M 静音'
+                : hud.isDefenseLevel
+                  ? 'WASD 移动 · 左键 射击 · R 换弹 · 右键/G 手榴弹 · E 补给/炸油桶/贴炸装甲车 · Shift/空格 翻滚'
+                  : hud.combatMode === 'stealth_blade'
+                    ? 'WASD 移动 · E 绕后暗杀/发绿光信号 · 左键 近战防身 · Shift/空格 翻滚 · M 静音'
+                    : hud.combatMode === 'recon_only'
+                      ? 'WASD 移动 · E 按住标记/摸哨/窃密 · Shift/空格 翻滚 · 严禁鸣枪 · M 静音'
+                      : hud.isWireTrenchLevel
+                        ? 'WASD 移动 · 左键 射击 · R 换弹 · 右键/G 手榴弹 · E 剪网/断电/炸碉堡 · Shift/空格 翻滚'
+                        : 'WASD 移动 · 左键 射击 · R 换弹 · 右键/G 手榴弹 · E 交互/暗杀/装药 · Shift/空格 翻滚'}
           </p>
         </div>
 
-        {/* Right: Timer & Working Controls */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Right: Timer & Working Controls (minimum 44x44px hit area on touch devices) */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <span className="text-xs font-mono tabular-nums text-slate-400 mr-2 hidden sm:inline">
             {formatTime(hud.elapsedTime)}
           </span>
@@ -798,10 +937,15 @@ export default function App() {
           <button
             type="button"
             onClick={handleToggleMute}
-            className="px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-slate-800/70 hover:bg-slate-700/80 border border-slate-700/80 rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            className={`${
+              isTouchDevice
+                ? 'min-w-[44px] min-h-[44px] px-2.5 justify-center'
+                : 'px-2.5 py-1.5'
+            } text-xs font-medium text-slate-300 hover:text-white bg-slate-800/70 hover:bg-slate-700/80 border border-slate-700/80 rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer`}
             title={hud.muted ? '开启音效' : '静音'}
+            aria-label={hud.muted ? '开启音效' : '静音'}
           >
-            {hud.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+            {hud.muted ? <VolumeX className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> : <Volume2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />}
             <span className="hidden sm:inline">{hud.muted ? '已静音' : '音效'}</span>
           </button>
 
@@ -809,14 +953,21 @@ export default function App() {
             <button
               type="button"
               onClick={handleTogglePause}
-              className="px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-slate-800/70 hover:bg-slate-700/80 border border-slate-700/80 rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              className={`${
+                isTouchDevice
+                  ? 'min-w-[44px] min-h-[44px] px-2.5 justify-center'
+                  : 'px-2.5 py-1.5'
+              } text-xs font-medium text-slate-300 hover:text-white bg-slate-800/70 hover:bg-slate-700/80 border border-slate-700/80 rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer`}
+              aria-label={hud.phase === 'PAUSED' ? '继续' : '暂停'}
             >
               {hud.phase === 'PAUSED' ? (
-                <Play className="w-3.5 h-3.5" />
+                <Play className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               ) : (
-                <Pause className="w-3.5 h-3.5" />
+                <Pause className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               )}
-              <span>{hud.phase === 'PAUSED' ? '继续' : '暂停'}</span>
+              <span className={isTouchDevice ? 'hidden sm:inline' : ''}>
+                {hud.phase === 'PAUSED' ? '继续' : '暂停'}
+              </span>
             </button>
           ) : null}
 
@@ -824,20 +975,27 @@ export default function App() {
             <button
               type="button"
               onClick={handleRestart}
-              className="px-2.5 py-1.5 text-xs font-medium text-amber-200 hover:text-white bg-amber-900/40 hover:bg-amber-800/60 border border-amber-700/60 rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              className={`${
+                isTouchDevice
+                  ? 'min-w-[44px] min-h-[44px] px-2.5 justify-center'
+                  : 'px-2.5 py-1.5'
+              } text-xs font-medium text-amber-200 hover:text-white bg-amber-900/40 hover:bg-amber-800/60 border border-amber-700/60 rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer`}
+              aria-label="重开"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>重开</span>
+              <RotateCcw className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              <span className={isTouchDevice ? 'hidden sm:inline' : ''}>重开</span>
             </button>
           ) : null}
         </div>
       </header>
 
       {/* Main Airfield Canvas Stage */}
-      <main className="flex-1 min-h-0 w-full flex items-center justify-center p-2 sm:p-4 relative">
-        <div
-          className="relative w-full h-full max-w-[1320px] flex items-center justify-center"
-        >
+      <main
+        className={`safe-area-stage flex-1 min-h-0 w-full flex items-center justify-center relative ${
+          isTouchDevice ? 'p-1 sm:p-2' : 'p-2 sm:p-4'
+        }`}
+      >
+        <div className="relative w-full h-full max-w-[1320px] flex items-center justify-center">
           <div className="relative aspect-[3/2] max-w-full max-h-full w-auto h-full border border-slate-700/80 bg-[#101822] shadow-2xl overflow-hidden">
             <canvas
               ref={canvasRef}
@@ -904,11 +1062,14 @@ export default function App() {
                 if (id === 'obj_destroy_planes') {
                   return <Plane className="w-2.5 h-2.5 shrink-0 text-amber-300" />;
                 }
-                if (id === 'obj_hold_line') {
+                if (id === 'obj_hold_line' || id === 'obj_protect_bridge') {
                   return <Shield className="w-2.5 h-2.5 shrink-0 text-orange-400" />;
                 }
-                if (id === 'obj_blast_roadblock') {
-                  return <Flame className="w-2.5 h-2.5 shrink-0 text-amber-400" />;
+                if (id === 'obj_blast_roadblock' || id === 'obj_endless_survive') {
+                  return <Flame className="w-2.5 h-2.5 shrink-0 text-red-400" />;
+                }
+                if (id === 'obj_armored_truck') {
+                  return <AlertTriangle className="w-2.5 h-2.5 shrink-0 text-red-400" />;
                 }
                 if (id === 'obj_escort_ally') {
                   return <HeartPulse className="w-2.5 h-2.5 shrink-0 text-emerald-300" />;
@@ -1024,6 +1185,21 @@ export default function App() {
                             </span>
                           )}
                         </>
+                      ) : hud.isEndlessLevel ? (
+                        <>
+                          <Flame className="w-3 h-3 shrink-0 text-red-400" />
+                          <span className="font-mono tabular-nums font-semibold text-amber-200">
+                            第{hud.endlessWave}波
+                          </span>
+                          <span className="text-slate-400/70">|</span>
+                          <span className="font-mono tabular-nums font-semibold text-red-300">
+                            歼敌 {hud.totalKills}
+                          </span>
+                          <span className="text-slate-400/70">|</span>
+                          <span className="font-mono tabular-nums text-slate-200">
+                            坚守 {formatTime(hud.elapsedTime)}
+                          </span>
+                        </>
                       ) : hud.isDefenseLevel ? (
                         <>
                           <Shield className="w-3 h-3 shrink-0 text-orange-400" />
@@ -1034,22 +1210,43 @@ export default function App() {
                           >
                             坚守 {Math.ceil(hud.defenseCountdown)}s
                           </span>
-                          <span className="text-slate-400/70">|</span>
-                          <span className="font-mono tabular-nums text-orange-300 font-semibold">
-                            第{hud.defenseWave}/3波
-                          </span>
-                          <span className="text-slate-400/70">|</span>
-                          <span
-                            className={`font-mono tabular-nums font-semibold ${
-                              hud.defenseBreaches >= 3
-                                ? 'text-red-300'
-                                : hud.defenseBreaches > 0
-                                  ? 'text-amber-300'
-                                  : 'text-emerald-300'
-                            }`}
-                          >
-                            突破 {hud.defenseBreaches}/{hud.defenseMaxBreaches}
-                          </span>
+                          {hud.hasDefenseBridge && (
+                            <>
+                              <span className="text-slate-400/70">|</span>
+                              <span
+                                className={`font-mono tabular-nums font-semibold ${
+                                  hud.defenseBridgeHp <= 35
+                                    ? 'text-red-300'
+                                    : hud.defenseBridgeHp <= 65
+                                      ? 'text-amber-300'
+                                      : 'text-emerald-300'
+                                }`}
+                              >
+                                木桥 {Math.round(hud.defenseBridgeHp)}%
+                              </span>
+                            </>
+                          )}
+                          {hud.armoredTruckActive ? (
+                            <>
+                              <span className="text-slate-400/70">|</span>
+                              <span className="font-semibold text-red-300">装甲车!</span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="text-slate-400/70">|</span>
+                              <span
+                                className={`font-mono tabular-nums font-semibold ${
+                                  hud.defenseBreaches >= 3
+                                    ? 'text-red-300'
+                                    : hud.defenseBreaches > 0
+                                      ? 'text-amber-300'
+                                      : 'text-emerald-300'
+                                }`}
+                              >
+                                突破 {hud.defenseBreaches}/{hud.defenseMaxBreaches}
+                              </span>
+                            </>
+                          )}
                         </>
                       ) : hud.isEscortLevel ? (
                         <>
@@ -1062,25 +1259,37 @@ export default function App() {
                             {hud.allyName} {hud.allyHp}/{hud.allyMaxHp}
                           </span>
                           <span className="text-slate-400/70">|</span>
-                          <span className="font-mono tabular-nums font-semibold text-amber-200">
-                            突围 {hud.breakoutProgressPct}%
-                          </span>
-                          <span className="text-slate-400/70">|</span>
-                          <span
-                            className={`font-semibold ${
-                              hud.allyLagging
-                                ? 'text-amber-300'
-                                : hud.playerInExtraction && !hud.allyInExtraction
-                                  ? 'text-sky-300'
-                                  : 'text-emerald-300'
-                            }`}
-                          >
-                            {hud.allyLagging
-                              ? '战友掉队!'
-                              : hud.playerInExtraction && !hud.allyInExtraction
-                                ? '等战友入区'
-                                : '向东归队'}
-                          </span>
+                          {hud.riverHoldActive ? (
+                            <span className="font-mono tabular-nums font-semibold text-red-300">
+                              河岸死守 {Math.ceil(hud.riverHoldCountdown)}s
+                            </span>
+                          ) : (
+                            <>
+                              <span className="font-mono tabular-nums font-semibold text-amber-200">
+                                突围 {hud.breakoutProgressPct}%
+                              </span>
+                              <span className="text-slate-400/70">|</span>
+                              <span
+                                className={`font-semibold ${
+                                  hud.allyKneeling
+                                    ? 'text-amber-300'
+                                    : hud.allyLagging
+                                      ? 'text-amber-300'
+                                      : hud.playerInExtraction && !hud.allyInExtraction
+                                        ? 'text-sky-300'
+                                        : 'text-emerald-300'
+                                }`}
+                              >
+                                {hud.allyKneeling
+                                  ? '半跪按E拉起!'
+                                  : hud.allyLagging
+                                    ? '战友掉队!'
+                                    : hud.playerInExtraction && !hud.allyInExtraction
+                                      ? '等战友入区'
+                                      : '向东归队'}
+                              </span>
+                            </>
+                          )}
                         </>
                       ) : (
                         <>
@@ -1280,57 +1489,119 @@ export default function App() {
               </div>
             )}
 
-            {/* Level 5 Active 90-Second Roadblock Defense Countdown Banner */}
+            {/* Level 5 Active 90-Second Roadblock Defense + Bridge Durability + Armored Truck Banner */}
             {hud.phase === 'PLAYING' && hud.isDefenseLevel && (
-              <div
-                className={`pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 px-4 py-1.5 border backdrop-blur-[2px] flex items-center gap-2.5 text-xs font-semibold whitespace-nowrap ${
-                  hud.defenseCountdown <= 15 || hud.defenseBreaches >= 3
-                    ? 'bg-red-950/90 border-red-400 text-red-100'
-                    : 'bg-[#1a130b]/90 border-orange-400/85 text-amber-100'
-                }`}
-              >
-                <Shield
-                  className={`w-4 h-4 shrink-0 ${
-                    hud.defenseCountdown <= 15 || hud.defenseBreaches >= 3
-                      ? 'text-red-300'
-                      : 'text-orange-400'
-                  }`}
-                />
-                <span>第 {hud.defenseWave}/3 波阻击 · 坚守倒计时</span>
-                <span
-                  className={`font-mono tabular-nums text-sm font-bold ${
-                    hud.defenseCountdown <= 15 ? 'text-red-300' : 'text-amber-300'
-                  }`}
-                >
-                  {formatTime(Math.ceil(hud.defenseCountdown))}
-                </span>
-                <span className="text-slate-500">|</span>
-                <span
-                  className={`font-mono tabular-nums ${
+              <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5">
+                <div
+                  className={`px-3.5 py-1.5 border backdrop-blur-[2px] flex items-center gap-2.5 text-xs font-semibold whitespace-nowrap ${
+                    (hud.hasDefenseBridge && hud.defenseBridgeHp <= 35) ||
+                    hud.defenseCountdown <= 15 ||
                     hud.defenseBreaches >= 3
-                      ? 'text-red-300 font-bold'
-                      : hud.defenseBreaches > 0
-                        ? 'text-amber-300'
-                        : 'text-emerald-300'
+                      ? 'bg-red-950/90 border-red-400 text-red-100'
+                      : 'bg-[#1a130b]/90 border-orange-400/85 text-amber-100'
                   }`}
                 >
-                  突破 {hud.defenseBreaches}/{hud.defenseMaxBreaches}
-                </span>
+                  <Shield
+                    className={`w-4 h-4 shrink-0 ${
+                      (hud.hasDefenseBridge && hud.defenseBridgeHp <= 35) ||
+                      hud.defenseCountdown <= 15
+                        ? 'text-red-300'
+                        : 'text-orange-400'
+                    }`}
+                  />
+                  <span>第 {hud.defenseWave}/3 波 · 坚守</span>
+                  <span
+                    className={`font-mono tabular-nums text-sm font-bold ${
+                      hud.defenseCountdown <= 15 ? 'text-red-300' : 'text-amber-300'
+                    }`}
+                  >
+                    {formatTime(Math.ceil(hud.defenseCountdown))}
+                  </span>
+                  {hud.hasDefenseBridge && (
+                    <>
+                      <span className="text-slate-500">|</span>
+                      <span className="text-slate-200">撤离木桥</span>
+                      <div className="w-16 h-2 bg-slate-800 border border-slate-600 overflow-hidden">
+                        <div
+                          className={`h-full transition-all duration-150 ${
+                            hud.defenseBridgeHp <= 35
+                              ? 'bg-red-500'
+                              : hud.defenseBridgeHp <= 65
+                                ? 'bg-amber-400'
+                                : 'bg-emerald-400'
+                          }`}
+                          style={{
+                            width: `${Math.max(
+                              0,
+                              Math.min(100, (hud.defenseBridgeHp / Math.max(1, hud.defenseBridgeMaxHp)) * 100)
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                      <span
+                        className={`font-mono tabular-nums ${
+                          hud.defenseBridgeHp <= 35
+                            ? 'text-red-300 font-bold'
+                            : hud.defenseBridgeHp <= 65
+                              ? 'text-amber-300'
+                              : 'text-emerald-300'
+                        }`}
+                      >
+                        {Math.round(hud.defenseBridgeHp)}%
+                      </span>
+                    </>
+                  )}
+                  <span className="text-slate-500">|</span>
+                  <span
+                    className={`font-mono tabular-nums ${
+                      hud.defenseBreaches >= 3
+                        ? 'text-red-300 font-bold'
+                        : hud.defenseBreaches > 0
+                          ? 'text-amber-300'
+                          : 'text-emerald-300'
+                    }`}
+                  >
+                    突破 {hud.defenseBreaches}/{hud.defenseMaxBreaches}
+                  </span>
+                </div>
+
+                {hud.armoredTruckActive && (
+                  <div className="px-3.5 py-1 bg-red-950/92 border border-red-400/95 text-[11px] font-semibold text-red-100 flex items-center gap-2 whitespace-nowrap shadow-lg">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+                    <span>日军装甲卡车来袭！正面跳弹 · 用手榴弹/油桶/侧翼[E]摧毁</span>
+                    <div className="w-16 h-1.5 bg-slate-900 border border-red-400/70 overflow-hidden">
+                      <div
+                        className="h-full bg-red-400 transition-all duration-100"
+                        style={{
+                          width: `${Math.max(
+                            0,
+                            Math.min(100, (hud.armoredTruckHp / Math.max(1, hud.armoredTruckMaxHp)) * 100)
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                    <span className="font-mono tabular-nums text-amber-300">
+                      {Math.round((hud.armoredTruckHp / Math.max(1, hud.armoredTruckMaxHp)) * 100)}%
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 
-            {/* Level 6 Active Wounded Ally Escort & Breakout Progress Banner */}
+            {/* Level 6 Active Wounded Ally Escort, Kneeling Alert & 15s Riverbank Hold Banner */}
             {hud.phase === 'PLAYING' && hud.isEscortLevel && (
               <div
                 className={`pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 px-3.5 py-1.5 border backdrop-blur-[2px] flex items-center gap-2.5 text-xs font-semibold whitespace-nowrap ${
-                  hud.allyHp <= 2 || hud.allyLagging
-                    ? 'bg-red-950/90 border-red-400 text-red-100'
-                    : 'bg-[#17120c]/90 border-amber-400/85 text-amber-100'
+                  hud.riverHoldActive
+                    ? 'bg-red-950/92 border-amber-400 text-amber-100 shadow-lg'
+                    : hud.allyKneeling || hud.allyHp <= 2 || hud.allyLagging
+                      ? 'bg-red-950/90 border-red-400 text-red-100'
+                      : 'bg-[#17120c]/90 border-amber-400/85 text-amber-100'
                 }`}
               >
                 <HeartPulse
                   className={`w-3.5 h-3.5 shrink-0 ${
-                    hud.allyHp <= 2 ? 'text-red-300' : 'text-emerald-300'
+                    hud.allyHp <= 2 || hud.allyKneeling ? 'text-red-300' : 'text-emerald-300'
                   }`}
                 />
                 <span>{hud.allyName}</span>
@@ -1349,24 +1620,61 @@ export default function App() {
                   ))}
                 </div>
                 <span className="text-slate-500">|</span>
-                <Flag className="w-3.5 h-3.5 shrink-0 text-emerald-300" />
-                <span className="text-slate-200">河岸距离</span>
-                <div className="w-20 h-2 bg-slate-800 border border-slate-600 overflow-hidden">
-                  <div
-                    className="h-full bg-gradient-to-r from-orange-400 to-emerald-400 transition-all duration-150"
-                    style={{ width: `${hud.breakoutProgressPct}%` }}
-                  />
-                </div>
-                <span className="font-mono tabular-nums text-amber-300">
-                  {hud.breakoutProgressPct}%
+                {hud.riverHoldActive ? (
+                  <>
+                    <Shield className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+                    <span className="text-red-200 font-bold">河岸死守 · 等待接应船靠岸</span>
+                    <span className="font-mono tabular-nums text-sm font-black text-amber-300">
+                      {Math.ceil(hud.riverHoldCountdown)}s
+                    </span>
+                    {hud.allyKneeling && (
+                      <span className="text-amber-300 font-bold">· 半跪[E]拉起!</span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <Flag className="w-3.5 h-3.5 shrink-0 text-emerald-300" />
+                    <span className="text-slate-200">河岸距离</span>
+                    <div className="w-20 h-2 bg-slate-800 border border-slate-600 overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-orange-400 to-emerald-400 transition-all duration-150"
+                        style={{ width: `${hud.breakoutProgressPct}%` }}
+                      />
+                    </div>
+                    <span className="font-mono tabular-nums text-amber-300">
+                      {hud.breakoutProgressPct}%
+                    </span>
+                    {hud.allyKneeling ? (
+                      <span className="text-amber-300 font-bold">· 林小栓半跪！按[E]拉起领补给</span>
+                    ) : hud.allyLagging ? (
+                      <span className="text-amber-300 font-bold">· 回援搀扶[E]</span>
+                    ) : hud.playerInExtraction && !hud.allyInExtraction ? (
+                      <span className="text-sky-300 font-bold">· 掩护林小栓入区</span>
+                    ) : hud.allyBoostActive ? (
+                      <span className="text-emerald-300 font-bold">· 冲刺中</span>
+                    ) : hud.hasFireFront ? (
+                      <span className="text-orange-300 font-bold">· 烈火西逼!</span>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Level 7 Endless Last Stand Top Banner */}
+            {hud.phase === 'PLAYING' && hud.isEndlessLevel && (
+              <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 px-4 py-1.5 bg-[#1b0e0d]/92 border border-red-500/85 backdrop-blur-[2px] flex items-center gap-2.5 text-xs font-semibold text-amber-100 whitespace-nowrap shadow-lg">
+                <Flame className="w-4 h-4 shrink-0 text-red-400" />
+                <span className="text-amber-300 font-bold">第 {hud.endlessWave} 波攻势</span>
+                <span className="text-slate-500">|</span>
+                <span className="text-slate-200">坚守</span>
+                <span className="font-mono tabular-nums text-sm font-bold text-amber-200">
+                  {formatTime(hud.elapsedTime)}
                 </span>
-                {hud.allyLagging ? (
-                  <span className="text-amber-300 font-bold">· 回援搀扶[E]</span>
-                ) : hud.playerInExtraction && !hud.allyInExtraction ? (
-                  <span className="text-sky-300 font-bold">· 掩护林小栓入区</span>
-                ) : hud.allyBoostActive ? (
-                  <span className="text-emerald-300 font-bold">· 冲刺中</span>
-                ) : null}
+                <span className="text-slate-500">|</span>
+                <span className="text-slate-200">歼敌</span>
+                <span className="font-mono tabular-nums text-sm font-bold text-red-300">
+                  {hud.totalKills}
+                </span>
               </div>
             )}
 
@@ -1374,8 +1682,13 @@ export default function App() {
             {hud.phase === 'PLAYING' && hud.intelBannerText && (
               <div
                 className={`pointer-events-none absolute left-1/2 -translate-x-1/2 px-4 py-1.5 bg-[#1c1608]/92 border border-amber-400/90 shadow-lg flex items-center gap-2 text-xs font-semibold text-amber-200 whitespace-nowrap ${
-                  hud.extractionCountdownActive || hud.isDefenseLevel || hud.isEscortLevel
-                    ? 'top-12'
+                  hud.extractionCountdownActive ||
+                  hud.isDefenseLevel ||
+                  hud.isEscortLevel ||
+                  hud.isEndlessLevel
+                    ? hud.armoredTruckActive
+                      ? 'top-20'
+                      : 'top-12'
                     : 'top-2.5'
                 }`}
               >
@@ -1389,7 +1702,11 @@ export default function App() {
 
             {/* Opening 3-Second Telegram Subtitle */}
             {hud.phase === 'PLAYING' && hud.telegramSubtitle && (
-              <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 max-w-[68%] bg-[#17130d]/92 border border-[#a88e5d]/85 px-4 py-2 shadow-xl flex items-center gap-2.5 text-xs text-[#f8eedb]">
+              <div
+                className={`pointer-events-none absolute left-1/2 -translate-x-1/2 max-w-[68%] bg-[#17130d]/92 border border-[#a88e5d]/85 px-4 py-2 shadow-xl flex items-center gap-2.5 text-xs text-[#f8eedb] ${
+                  isTouchDevice ? 'bottom-6' : 'bottom-3'
+                }`}
+              >
                 <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold tracking-wider bg-amber-500/20 border border-amber-400/70 text-amber-300 shrink-0">
                   战地密电
                 </span>
@@ -1399,7 +1716,11 @@ export default function App() {
 
             {/* Key-Node Tactical Radio Dialogue Caption */}
             {hud.phase === 'PLAYING' && !hud.telegramSubtitle && hud.radioLine && (
-              <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 max-w-[66%] bg-[#0e1622]/90 border border-sky-400/55 px-3.5 py-1.5 shadow-lg flex items-center gap-2 text-xs text-slate-100">
+              <div
+                className={`pointer-events-none absolute left-1/2 -translate-x-1/2 max-w-[66%] bg-[#0e1622]/90 border border-sky-400/55 px-3.5 py-1.5 shadow-lg flex items-center gap-2 text-xs text-slate-100 ${
+                  isTouchDevice ? 'bottom-6' : 'bottom-3'
+                }`}
+              >
                 <Radio className="w-3.5 h-3.5 shrink-0 text-amber-300" />
                 <span className="text-amber-300 font-semibold shrink-0">
                   [{hud.radioLine.speaker}]
@@ -1408,8 +1729,8 @@ export default function App() {
               </div>
             )}
 
-            {/* Bottom-Left Compact Weapon Resource HUD (Magazine / Reserve | Scarce Grenades) */}
-            {hud.phase === 'PLAYING' && hud.hasFirearm && (
+            {/* Bottom-Left Compact Weapon Resource HUD (Desktop only; shown directly on mobile buttons on touch devices) */}
+            {hud.phase === 'PLAYING' && hud.hasFirearm && !isTouchDevice && (
               <div className="pointer-events-none absolute left-3 bottom-3 bg-[#0f1724]/88 border border-slate-600/80 px-3 py-1.5 backdrop-blur-[2px] flex items-center gap-2.5 text-xs whitespace-nowrap">
                 <div className="flex items-center gap-1.5">
                   <span className="text-[11px] text-slate-400">弹匣</span>
@@ -1470,8 +1791,8 @@ export default function App() {
               </div>
             )}
 
-            {/* Bottom-Right Compact HUD: Recon Mode (Level 1) vs Airfield Assault Mode (Level 4) */}
-            {hud.phase === 'PLAYING' && (
+            {/* Bottom-Right Compact HUD (Desktop only; kept clear on mobile so right-hand action arc never overlaps) */}
+            {hud.phase === 'PLAYING' && !isTouchDevice && (
               <div className="pointer-events-none absolute right-3 bottom-3 bg-[#0f1724]/88 border border-slate-600/80 px-3.5 py-2.5 flex flex-col gap-1.5 text-right backdrop-blur-[2px]">
                 {hud.totalReconPoints > 0 ? (
                   <>
@@ -1641,12 +1962,12 @@ export default function App() {
                       )}
                     </div>
                   </>
-                ) : hud.isDefenseLevel ? (
+                ) : hud.isEndlessLevel ? (
                   <>
                     {hud.reinforcementIncoming && hud.reinforcementGateLabel && (
                       <div className="flex items-center justify-end gap-1.5 text-xs font-semibold text-red-400 pb-1 border-b border-red-900/60">
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        <span>敌军攻势：{hud.reinforcementGateLabel}</span>
+                        <span>敌军反扑：{hud.reinforcementGateLabel}</span>
                       </div>
                     )}
 
@@ -1670,17 +1991,89 @@ export default function App() {
                     </div>
 
                     <div className="flex items-center justify-end gap-3 text-xs">
-                      <span className="text-slate-300">防线突破</span>
-                      <span
-                        className={`font-mono tabular-nums font-semibold ${
-                          hud.defenseBreaches >= 3
-                            ? 'text-red-400'
-                            : hud.defenseBreaches > 0
-                              ? 'text-amber-300'
-                              : 'text-emerald-300'
-                        }`}
-                      >
-                        {hud.defenseBreaches} / {hud.defenseMaxBreaches} 名
+                      <span className="text-slate-300">场上敌军</span>
+                      <span className="font-mono tabular-nums font-semibold text-red-300">
+                        {hud.aliveEnemies} / {hud.maxEnemiesCap} 名
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-3 text-xs">
+                      <span className="text-slate-300">历史纪录</span>
+                      <span className="font-mono tabular-nums text-amber-200">
+                        {hud.endlessBest.bestTime > 0
+                          ? `${formatTime(hud.endlessBest.bestTime)} · ${hud.endlessBest.bestKills}杀`
+                          : '首战待创'}
+                      </span>
+                    </div>
+
+                    <div className="text-[11px] pt-0.5 border-t border-slate-700/90">
+                      <span className="text-amber-200/95">
+                        击杀军官掉落弹药、手榴弹与医疗包 · 死守阳明堡！
+                      </span>
+                    </div>
+                  </>
+                ) : hud.isDefenseLevel ? (
+                  <>
+                    {hud.reinforcementIncoming && hud.reinforcementGateLabel && (
+                      <div className="flex items-center justify-end gap-1.5 text-xs font-semibold text-red-400 pb-1 border-b border-red-900/60">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>敌军攻势：{hud.reinforcementGateLabel}</span>
+                      </div>
+                    )}
+
+                    {hud.hasDefenseBridge && (
+                      <div className="flex items-center justify-end gap-2.5 text-xs">
+                        <span className="text-slate-300">撤离木桥</span>
+                        <div className="w-20 h-2 bg-slate-800 border border-slate-600 overflow-hidden">
+                          <div
+                            className={`h-full transition-all duration-150 ${
+                              hud.defenseBridgeHp <= 35
+                                ? 'bg-red-500'
+                                : hud.defenseBridgeHp <= 65
+                                  ? 'bg-amber-400'
+                                  : 'bg-emerald-400'
+                            }`}
+                            style={{
+                              width: `${Math.max(
+                                0,
+                                Math.min(
+                                  100,
+                                  (hud.defenseBridgeHp / Math.max(1, hud.defenseBridgeMaxHp)) * 100
+                                )
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                        <span
+                          className={`font-mono tabular-nums font-semibold w-9 text-right ${
+                            hud.defenseBridgeHp <= 35
+                              ? 'text-red-400'
+                              : hud.defenseBridgeHp <= 65
+                                ? 'text-amber-300'
+                                : 'text-emerald-300'
+                          }`}
+                        >
+                          {Math.round(hud.defenseBridgeHp)}%
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-end gap-3 text-xs">
+                      <span className="text-slate-300">木柄手榴弹</span>
+                      <div className="flex items-center gap-1">
+                        {Array.from({ length: hud.maxGrenades }).map((_, i) => (
+                          <span
+                            key={i}
+                            className={`w-3 h-3 border ${
+                              i < hud.grenadesLeft
+                                ? 'bg-amber-400 border-amber-200'
+                                : 'bg-slate-800 border-slate-600'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      <span className="font-mono tabular-nums text-amber-300 font-semibold w-7 text-right">
+                        {hud.grenadesLeft}/{hud.maxGrenades}
                       </span>
                     </div>
 
@@ -1693,20 +2086,36 @@ export default function App() {
                             : `补给冷却 ${Math.ceil(hud.ammoDepotCooldown)}s`}
                         </span>
                         <span className="text-slate-500 mx-1">·</span>
-                        <span className={hud.bridgeDestroyed ? 'text-amber-300' : 'text-slate-300'}>
-                          {hud.bridgeDestroyed ? '路桥已炸塌' : '木桥完好'}
+                        <span
+                          className={
+                            hud.armoredTruckActive
+                              ? 'text-red-400'
+                              : hud.armoredTruckDestroyed
+                                ? 'text-emerald-300'
+                                : 'text-slate-300'
+                          }
+                        >
+                          {hud.armoredTruckActive
+                            ? '装甲车来袭'
+                            : hud.armoredTruckDestroyed
+                              ? '装甲车已毁'
+                              : '装甲车警戒'}
                         </span>
                       </span>
                     </div>
 
                     <div className="text-[11px] pt-0.5 border-t border-slate-700/90">
-                      {hud.courierSpawned && !hud.courierKilled ? (
+                      {hud.armoredTruckActive ? (
+                        <span className="text-red-300 font-semibold">
+                          装甲车正面跳弹！掷手榴弹、炸油桶或绕侧按 E 贴炸
+                        </span>
+                      ) : hud.courierSpawned && !hud.courierKilled ? (
                         <span className="text-amber-300 font-semibold">
-                          北侧路肩现传令军官 · 拦截可夺增援电报
+                          北侧现传令军官 · 优先点杀直奔木桥的敌工兵！
                         </span>
                       ) : (
                         <span className="text-slate-300">
-                          右键 / G 投掷手榴弹 · 守住西侧撤离防线
+                          拦截直奔左侧木桥的敌工兵 · 右键/G 掷手榴弹
                         </span>
                       )}
                     </div>
@@ -1761,24 +2170,40 @@ export default function App() {
                     </div>
 
                     <div className="flex items-center justify-end gap-3 text-xs">
-                      <span className="text-slate-300">突围进度</span>
-                      <span className="font-mono tabular-nums font-semibold text-amber-200">
-                        {hud.breakoutProgressPct}% · 歼敌 {hud.totalKills} 名
+                      <span className="text-slate-300">
+                        {hud.riverHoldActive ? '河岸死守' : '突围进度'}
+                      </span>
+                      <span
+                        className={`font-mono tabular-nums font-semibold ${
+                          hud.riverHoldActive ? 'text-red-300' : 'text-amber-200'
+                        }`}
+                      >
+                        {hud.riverHoldActive
+                          ? `剩余 ${Math.ceil(hud.riverHoldCountdown)} 秒 · 歼敌 ${hud.totalKills} 名`
+                          : `${hud.breakoutProgressPct}% · 歼敌 ${hud.totalKills} 名`}
                       </span>
                     </div>
 
                     <div className="text-[11px] pt-0.5 border-t border-slate-700/90">
-                      {hud.allyLagging ? (
+                      {hud.allyKneeling ? (
                         <span className="text-amber-300 font-semibold">
-                          林小栓掉队！靠近按 E 搀扶加速 · 避开迫击炮红圈
+                          林小栓半跪喘息！速靠近按 E 拉起并领战友补给
+                        </span>
+                      ) : hud.riverHoldActive ? (
+                        <span className="text-red-300 font-semibold">
+                          死守河岸 15 秒！击退反扑并护住林小栓
+                        </span>
+                      ) : hud.allyLagging ? (
+                        <span className="text-amber-300 font-semibold">
+                          林小栓掉队！靠近按 E 搀扶加速 · 警惕西侧逼近火墙
                         </span>
                       ) : hud.playerInExtraction && !hud.allyInExtraction ? (
                         <span className="text-emerald-300 font-semibold">
-                          已抵滹沱河岸 · 掩护林小栓一同踏入接应区
+                          已抵滹沱河岸 · 掩护林小栓入区触发接应倒计时
                         </span>
                       ) : (
                         <span className="text-slate-300">
-                          靠近林小栓按 E 搀扶加速 · 满血舔急救包可为其回血
+                          躲避西侧蔓延烈火与迫击炮 · 按 E 拉起战友领补给
                         </span>
                       )}
                     </div>
@@ -1843,8 +2268,8 @@ export default function App() {
 
             {/* Title Screen Overlay with 6-Chapter Campaign Selector */}
             {hud.phase === 'TITLE' && (
-              <div className="absolute inset-0 bg-[#090e16]/76 flex items-center justify-center p-3 sm:p-5">
-                <div className="w-full max-w-2xl bg-[#0f1724]/96 border border-slate-600/90 p-5 sm:p-6 shadow-2xl">
+              <div className="absolute inset-0 bg-[#090e16]/76 flex items-start sm:items-center justify-center p-2 sm:p-5 overflow-y-auto touch-scroll-y z-40">
+                <div className="w-full max-w-2xl bg-[#0f1724]/96 border border-slate-600/90 p-4 sm:p-6 shadow-2xl my-auto">
                   {/* Top Title Row & Section Switcher */}
                   <div className="flex flex-wrap items-start justify-between gap-3 mb-3.5">
                     <div>
@@ -1885,19 +2310,72 @@ export default function App() {
 
                   {titleTab === 'chapters' ? (
                     <>
-                      {/* 6-Chapter Campaign Grid */}
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 mb-3">
+                      {/* 6 Campaign Chapters + Level 7 Endless Mode Card */}
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-2.5">
                         {LEVELS.map((lvl) => {
-                          const canPlay = lvl.unlocked && lvl.playable;
+                          const canPlay = lvl.playable && isLevelUnlockedInSave(lvl.id, saveData);
+                          const record = saveData.levelRecords[lvl.id];
+
+                          if (lvl.isEndless) {
+                            const hasEndlessRecord =
+                              saveData.endlessBest.bestSurvivalSeconds > 0 ||
+                              saveData.endlessBest.bestKills > 0;
+                            return (
+                              <button
+                                key={lvl.id}
+                                type="button"
+                                onClick={() => handleSelectChapter(lvl)}
+                                className="col-span-2 sm:col-span-3 group text-left px-3.5 py-2.5 border rounded-sm transition-all cursor-pointer bg-gradient-to-r from-[#23100e]/95 via-[#1c120d]/95 to-[#22140a]/95 border-red-500/80 hover:border-amber-400 hover:from-[#2d1310] hover:to-[#2c1a0c] shadow-[0_0_18px_rgba(220,38,38,0.2)] flex items-center justify-between gap-3"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2 mb-0.5">
+                                    <span className="text-[11px] font-mono font-bold text-red-400">
+                                      {lvl.chapterLabel}
+                                    </span>
+                                    <span className="text-[10px] font-semibold px-1.5 py-0.5 leading-none border bg-red-500/25 border-red-400/85 text-red-200">
+                                      无尽模式 · 始终开放
+                                    </span>
+                                    {hasEndlessRecord && (
+                                      <span className="text-[10px] font-mono text-amber-300 bg-amber-950/60 border border-amber-500/40 px-1.5 py-0.5 leading-none">
+                                        最佳坚守 {formatTime(saveData.endlessBest.bestSurvivalSeconds)} · 最高击杀 {saveData.endlessBest.bestKills} 名
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex flex-wrap items-baseline gap-2">
+                                    <span className="text-sm font-bold tracking-wide text-amber-50">
+                                      {lvl.title}
+                                    </span>
+                                    <span className="text-[11px] text-amber-200/85">
+                                      {lvl.subtitle}
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1 text-xs font-bold text-amber-300 shrink-0">
+                                  <span>血战到底</span>
+                                  <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                                </div>
+                              </button>
+                            );
+                          }
+
+                          const rankStyle =
+                            record?.rank === 'S'
+                              ? 'bg-red-600/30 border-red-400 text-amber-200 shadow-[inset_0_0_0_1px_rgba(251,191,36,0.35)]'
+                              : record?.rank === 'A'
+                                ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                                : record?.rank === 'B'
+                                  ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                                  : 'bg-slate-700/70 border-slate-400 text-slate-200';
+
                           return (
                             <button
                               key={lvl.id}
                               type="button"
                               onClick={() => handleSelectChapter(lvl)}
-                              className={`group text-left p-3 border rounded-sm transition-all cursor-pointer flex flex-col justify-between min-h-[96px] ${
+                              className={`group text-left p-2.5 border rounded-sm transition-all cursor-pointer flex flex-col justify-between min-h-[90px] ${
                                 canPlay
                                   ? 'bg-[#1a160c]/95 border-amber-400/85 hover:bg-[#241e0f] hover:border-amber-300 shadow-[0_0_16px_rgba(245,158,11,0.14)]'
-                                  : 'bg-slate-900/70 border-slate-700/75 hover:border-slate-500/80 opacity-85 hover:opacity-100'
+                                  : 'bg-slate-900/70 border-slate-700/75 hover:border-slate-500/80 opacity-75 hover:opacity-95'
                               }`}
                             >
                               <div className="flex items-center justify-between gap-1.5 mb-1">
@@ -1908,7 +2386,25 @@ export default function App() {
                                 >
                                   {lvl.chapterLabel}
                                 </span>
-                                {canPlay ? (
+
+                                {record ? (
+                                  <div className="flex items-center gap-1">
+                                    {record.intelCollected && (
+                                      <span
+                                        className="text-[9px] px-1 py-0.5 leading-none bg-amber-500/20 border border-amber-400/60 text-amber-300 font-semibold"
+                                        title="已收集本关核心情报"
+                                      >
+                                        密
+                                      </span>
+                                    )}
+                                    <span
+                                      className={`font-mono text-[11px] font-black px-1.5 py-0.5 leading-none border -rotate-3 ${rankStyle}`}
+                                      title={`最高战报印章：${record.rank} 级`}
+                                    >
+                                      {record.rank}
+                                    </span>
+                                  </div>
+                                ) : canPlay ? (
                                   <span
                                     className={`text-[10px] font-semibold px-1.5 py-0.5 leading-none border ${
                                       lvl.id === 6
@@ -1921,7 +2417,7 @@ export default function App() {
                                 ) : (
                                   <span className="text-[10px] px-1.5 py-0.5 bg-slate-800 border border-slate-600/70 text-slate-400 leading-none flex items-center gap-0.5">
                                     <Lock className="w-2.5 h-2.5" />
-                                    开发中
+                                    未解锁
                                   </span>
                                 )}
                               </div>
@@ -1943,22 +2439,28 @@ export default function App() {
                                 </div>
                               </div>
 
-                              <div className="mt-2 pt-1.5 border-t border-slate-700/50 flex items-center justify-between text-[10px]">
-                                <span className={canPlay ? 'text-amber-300/90' : 'text-slate-500'}>
-                                  {canPlay
-                                    ? lvl.id === 1
-                                      ? '纯潜行侦察 · 点击出击'
-                                      : lvl.id === 2
-                                        ? '涉水摸哨 · 点击出击'
-                                        : lvl.id === 3
-                                          ? '破障炸碉堡 · 点击出击'
-                                          : lvl.id === 5
-                                            ? '90秒阵地阻击 · 点击出击'
-                                            : lvl.id === 6
-                                              ? '火海护送归队 · 点击出击'
-                                              : '核心爆破 · 点击出击'
-                                    : '敬请期待'}
-                                </span>
+                              <div className="mt-1.5 pt-1 border-t border-slate-700/50 flex items-center justify-between text-[10px]">
+                                {record ? (
+                                  <span className="font-mono tabular-nums text-emerald-300/95">
+                                    最佳用时 {formatTime(record.bestTimeSec)}
+                                  </span>
+                                ) : (
+                                  <span className={canPlay ? 'text-amber-300/90' : 'text-slate-500'}>
+                                    {canPlay
+                                      ? lvl.id === 1
+                                        ? '纯潜行侦察 · 点击出击'
+                                        : lvl.id === 2
+                                          ? '涉水摸哨 · 点击出击'
+                                          : lvl.id === 3
+                                            ? '破障炸碉堡 · 点击出击'
+                                            : lvl.id === 5
+                                              ? '守桥阻击·装甲车 · 出击'
+                                              : lvl.id === 6
+                                                ? '火海护送·15秒死守 · 出击'
+                                                : '核心爆破 · 点击出击'
+                                      : `通关第 ${Math.max(1, lvl.id - 1)} 关解锁`}
+                                  </span>
+                                )}
                                 {canPlay && (
                                   <ChevronRight className="w-3.5 h-3.5 text-amber-300 group-hover:translate-x-0.5 transition-transform" />
                                 )}
@@ -1969,7 +2471,7 @@ export default function App() {
                       </div>
 
                       {/* Locked chapter toast notice */}
-                      <div className="min-h-[24px] mb-2.5 flex items-center">
+                      <div className="min-h-[22px] mb-2 flex items-center">
                         {chapterNotice ? (
                           <div className="w-full px-3 py-1 bg-amber-950/75 border border-amber-500/60 text-xs text-amber-200 flex items-center gap-2">
                             <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
@@ -1977,150 +2479,178 @@ export default function App() {
                           </div>
                         ) : (
                           <div className="text-[11px] text-slate-400">
-                            WASD 移动 · E 标记/断电/暗杀/装药/窃密 · Shift / 空格：翻滚 · Tab 展开任务栏
+                            WASD 移动 · R 手动换弹 · E 交互/拉起战友 · 右键/G 手榴弹 · Shift/空格 翻滚 · Tab 任务栏
                           </div>
                         )}
                       </div>
                     </>
                   ) : (
-                    /* Tactical Briefing & 4-Class Enemy Recognition Tab */
+                    /* Tactical Briefing & Enemy Class Recognition Tab */
                     <>
-                      <p className="text-xs text-slate-300 leading-relaxed mb-2">
-                        <span className="text-lime-300 font-semibold">【第 1 关：摸底侦察】</span>
-                        利用高粱地隐蔽贴近机场外围，按住 E 标记 3 处哨位与机群视野点并撤回集合点，严禁鸣枪暴露。
+                      <p className="text-xs text-slate-300 leading-relaxed mb-1.5">
+                        <span className="text-lime-300 font-semibold">【第 1～4 关】</span>
+                        高粱地纯潜行侦察 → 滹沱河涉水摸哨 → 剪网断电炸碉堡 → 火烧阳明堡停机坪炸毁敌机。
                       </p>
-                      <p className="text-xs text-slate-300 leading-relaxed mb-2">
-                        <span className="text-sky-300 font-semibold">【第 2 关：暗渡滹沱】</span>
-                        深夜涉水渡过滹沱河浅滩，避开西侧村犬预警与水花翻滚，贴芦苇绕后按 E 拔掉 4 名暗哨并赴北岸发绿光接应信号。
-                      </p>
-                      <p className="text-xs text-slate-300 leading-relaxed mb-2">
-                        <span className="text-orange-300 font-semibold">【第 3 关：剪网开路】</span>
-                        伏于高粱地按住 E 剪开外围铁丝网，切断探照灯电源，避开碉堡正面扇形火力绕至侧后方按 E 安放 3 秒定时炸药包，炸通北侧机场入口。
-                      </p>
-                      <p className="text-xs text-slate-300 leading-relaxed mb-2">
-                        <span className="text-amber-300 font-semibold">【第 4 关：火烧停机坪】</span>
-                        {DEFAULT_LEVEL.briefing}
-                      </p>
-                      <p className="text-xs text-slate-300 leading-relaxed mb-2">
+                      <p className="text-xs text-slate-300 leading-relaxed mb-1.5">
                         <span className="text-red-300 font-semibold">【第 5 关：断路阻击】</span>
-                        在王董堡公路咽喉阵地坚守 90 秒阻挡三波援敌：善用油桶炸毁木桥减速、右键/G 掷手榴弹清场，并拦截北侧传令军官夺取增援电报。
+                        守住王董堡左侧撤离木桥 90 秒：拦截直奔木桥的敌工兵；剩 45 秒时东侧驶入正面跳弹的日军装甲卡车，须用手榴弹、油桶或绕侧按 E 贴炸摧毁！
                       </p>
-                      <p className="text-xs text-slate-300 leading-relaxed mb-3">
+                      <p className="text-xs text-slate-300 leading-relaxed mb-1.5">
                         <span className="text-emerald-300 font-semibold">【第 6 关：血战归队】</span>
-                        从火海机场边缘向东杀往滹沱河岸接应点：护送负伤战友林小栓、按 E 搀扶加速、躲避日军迫击炮红圈，共同踏入河岸归队。
+                        西侧烈火持续东逼，护送负伤战友林小栓杀往滹沱河岸；战友半跪时按 E 拉起可领弹药/手榴弹补给，抵岸后触发 15 秒河岸死守倒计时。
+                      </p>
+                      <p className="text-xs text-slate-300 leading-relaxed mb-2.5">
+                        <span className="text-amber-300 font-semibold">【第 7 关：赵崇德营长的最后一战】</span>
+                        无尽坚守模式：每 30 秒波次升级，步兵、机枪手、刺刀兵与投弹兵四面围攻；击杀军官掉落大量弹药、手榴弹与医疗包，血战至最后一人！
                       </p>
 
-                      <div className="grid grid-cols-2 gap-x-5 gap-y-2 text-xs border-y border-slate-800 py-2.5 mb-2.5">
+                      <div className="grid grid-cols-2 gap-x-5 gap-y-1.5 text-xs border-y border-slate-800 py-2 mb-2.5">
                         <div className="flex items-baseline justify-between gap-2">
-                          <span className="font-mono text-amber-300 font-semibold">WASD</span>
-                          <span className="text-slate-300">战术移动</span>
+                          <span className="font-mono text-amber-300 font-semibold">WASD / R</span>
+                          <span className="text-slate-300">战术移动 / 手动换弹</span>
                         </div>
                         <div className="flex items-baseline justify-between gap-2">
                           <span className="font-mono text-amber-300 font-semibold">左键 / 右键·G</span>
-                          <span className="text-slate-300">射击 / 手榴弹（第5/6关）</span>
+                          <span className="text-slate-300">步枪射击 / 投掷手榴弹</span>
                         </div>
                         <div className="flex items-baseline justify-between gap-2">
                           <span className="font-mono text-amber-300 font-semibold">E 键</span>
-                          <span className="text-slate-300">交互/扶战友/暗杀/装药</span>
+                          <span className="text-slate-300">交互/暗杀/装药/拉起战友</span>
                         </div>
                         <div className="flex items-baseline justify-between gap-2">
                           <span className="font-mono text-amber-300 font-semibold">Shift / 空格</span>
-                          <span className="text-slate-300">翻滚冲刺（躲避手榴弹/爆炸）</span>
+                          <span className="text-slate-300">翻滚闪避（1.5s 冷却）</span>
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-[11px] mb-4">
+                      <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] mb-3">
                         <div className="flex items-center gap-2 text-slate-300">
                           <span className="w-2.5 h-2.5 shrink-0 bg-[#eab308] border border-[#fde047]" />
                           <span>
-                            <strong className="text-slate-100">步兵</strong>：红线瞄准后高速点射
+                            <strong className="text-slate-100">步兵 / 机枪手</strong>：压制射击与协防包抄
                           </span>
                         </div>
                         <div className="flex items-center gap-2 text-slate-300">
-                          <span className="w-2.5 h-2.5 shrink-0 bg-[#d97706] border border-amber-300" />
+                          <span className="w-2.5 h-2.5 shrink-0 bg-[#f97316] border border-orange-300" />
                           <span>
-                            <strong className="text-slate-100">机枪手</strong>：重甲扇形连射压制
+                            <strong className="text-orange-300">刺刀兵</strong>：察觉换弹瞬间加速猛扑
                           </span>
                         </div>
                         <div className="flex items-center gap-2 text-slate-300">
                           <span className="w-2.5 h-2.5 shrink-0 bg-[#ef4444] border border-yellow-300" />
                           <span>
-                            <strong className="text-amber-300">军官</strong>：红领章，掉落回血线索
+                            <strong className="text-amber-300">军官</strong>：红领章，掉落补给/医疗包
                           </span>
                         </div>
                         <div className="flex items-center gap-2 text-slate-300">
-                          <span className="w-2.5 h-2.5 shrink-0 bg-[#4d7c0f] border border-lime-400" />
+                          <span className="w-2.5 h-2.5 shrink-0 bg-[#84cc16] border border-lime-300" />
                           <span>
-                            <strong className="text-slate-100">投弹兵</strong>：绿棕背心，掷手榴弹
+                            <strong className="text-lime-300">工兵 / 投弹兵</strong>：爆破木桥 / 投掷手榴弹
                           </span>
                         </div>
                       </div>
                     </>
                   )}
 
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-800">
-                    <div className="text-xs text-emerald-300/90 font-medium">
-                      全战役 6 关已全部开放
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
+                    <div className="flex items-center gap-3">
+                      <span className="text-xs text-emerald-300/90 font-medium">
+                        已解锁至第 {saveData.unlockedLevel} 关 · 无尽模式常驻开放
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowResetConfirm(true)}
+                        className="text-[11px] text-slate-500 hover:text-red-300 transition-colors flex items-center gap-1 cursor-pointer"
+                        title="清空本地存档并恢复初始进度"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>重置进度</span>
+                      </button>
                     </div>
                     <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                      {[1, 2, 3, 4, 5, 6].map((id) => {
+                        const unlocked = isLevelUnlockedInSave(id, saveData);
+                        const colorClass =
+                          id === 1
+                            ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                            : id === 2
+                              ? 'bg-sky-400 hover:bg-sky-300 text-slate-950'
+                              : id === 3
+                                ? 'bg-orange-400 hover:bg-orange-300 text-slate-950'
+                                : id === 4
+                                  ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                                  : id === 5
+                                    ? 'bg-orange-500 hover:bg-orange-400 text-slate-950'
+                                    : 'bg-gradient-to-r from-amber-400 to-emerald-400 hover:from-amber-300 hover:to-emerald-300 text-slate-950';
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => handleSelectChapter(getLevelById(id))}
+                            className={`px-2 py-1.5 font-bold text-xs tracking-wide rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1 ${
+                              unlocked
+                                ? colorClass
+                                : 'bg-slate-800/80 text-slate-500 border border-slate-700/80 hover:border-slate-500'
+                            }`}
+                          >
+                            {unlocked ? (
+                              <Play className="w-3 h-3 fill-slate-950" />
+                            ) : (
+                              <Lock className="w-2.5 h-2.5" />
+                            )}
+                            <span>{id}</span>
+                          </button>
+                        );
+                      })}
                       <button
                         type="button"
-                        onClick={() => handleStartLevel(1)}
-                        className="px-2 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs tracking-wide rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1"
+                        onClick={() => handleStartLevel(7)}
+                        className="px-2.5 py-1.5 bg-gradient-to-r from-red-600 to-amber-500 hover:from-red-500 hover:to-amber-400 text-white font-bold text-xs tracking-wide rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1"
                       >
-                        <Play className="w-3 h-3 fill-slate-950" />
-                        <span>第 1 关</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleStartLevel(2)}
-                        className="px-2 py-1.5 bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-xs tracking-wide rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1"
-                      >
-                        <Play className="w-3 h-3 fill-slate-950" />
-                        <span>第 2 关</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleStartLevel(3)}
-                        className="px-2 py-1.5 bg-orange-400 hover:bg-orange-300 text-slate-950 font-bold text-xs tracking-wide rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1"
-                      >
-                        <Play className="w-3 h-3 fill-slate-950" />
-                        <span>第 3 关</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleStartLevel(DEFAULT_LEVEL_ID)}
-                        className="px-2 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs tracking-wide rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1"
-                      >
-                        <Play className="w-3 h-3 fill-slate-950" />
-                        <span>第 4 关</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleStartLevel(5)}
-                        className="px-2 py-1.5 bg-red-500 hover:bg-red-400 text-slate-950 font-bold text-xs tracking-wide rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1"
-                      >
-                        <Play className="w-3 h-3 fill-slate-950" />
-                        <span>第 5 关</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleStartLevel(6)}
-                        className="px-2.5 py-1.5 bg-gradient-to-r from-amber-400 to-emerald-400 hover:from-amber-300 hover:to-emerald-300 text-slate-950 font-bold text-xs tracking-wide rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1"
-                      >
-                        <Play className="w-3 h-3 fill-slate-950" />
-                        <span>第 6 关：血战归队</span>
+                        <Flame className="w-3 h-3" />
+                        <span>第 7 关：无尽死战</span>
                       </button>
                     </div>
                   </div>
                 </div>
+
+                {/* Reset Progress Secondary Confirmation Modal */}
+                {showResetConfirm && (
+                  <div className="absolute inset-0 bg-[#05080d]/82 flex items-center justify-center p-4 z-30">
+                    <div className="w-full max-w-sm bg-[#121722] border border-red-500/75 p-5 shadow-2xl text-left">
+                      <div className="flex items-center gap-2 text-red-300 font-bold text-sm mb-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>确认重置全部本地进度？</span>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed mb-4">
+                        此操作将清空浏览器本地存档，包括已解锁关卡、第 1～6 关战报印章与最佳用时、第 7 关无尽模式历史最高纪录及静音设置，恢复至初始第 1 关状态。
+                      </p>
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowResetConfirm(false)}
+                          className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 text-xs font-semibold rounded-sm transition-colors cursor-pointer"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleConfirmResetProgress}
+                          className="px-3.5 py-1.5 bg-red-600 hover:bg-red-500 text-white text-xs font-bold rounded-sm transition-colors cursor-pointer"
+                        >
+                          确认重置
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
             {/* Pause Overlay */}
             {hud.phase === 'PAUSED' && (
-              <div className="absolute inset-0 bg-[#090e16]/72 flex items-center justify-center p-6">
-                <div className="w-full max-w-sm bg-[#0f1724]/95 border border-slate-700 p-6 text-center shadow-2xl">
+              <div className="absolute inset-0 bg-[#090e16]/72 flex items-center justify-center p-4 sm:p-6 overflow-y-auto touch-scroll-y z-40">
+                <div className="w-full max-w-sm bg-[#0f1724]/95 border border-slate-700 p-5 sm:p-6 text-center shadow-2xl my-auto">
                   <div className="text-[11px] font-mono text-amber-300/90 mb-1">
                     {hud.levelChapterLabel} · {hud.levelTitle}
                   </div>
@@ -2155,14 +2685,101 @@ export default function App() {
               </div>
             )}
 
+            {/* Level 7 Dedicated Solemn Memorial Debrief Card (壮烈殉国 · 永垂不朽) */}
+            {hud.phase === 'DEFEAT' && hud.isEndlessLevel && (
+              <div className="absolute inset-0 bg-[#07090d]/85 flex items-start sm:items-center justify-center p-3 sm:p-6 overflow-y-auto touch-scroll-y z-40">
+                <div className="relative w-full max-w-[488px] bg-[#13110e]/98 border-2 border-[#b59457]/85 shadow-2xl p-5 sm:p-6 text-[#f5ecd9] text-center my-auto">
+                  {/* Inner solemn hairline border */}
+                  <div className="pointer-events-none absolute inset-2 border border-dashed border-[#b59457]/35" />
+
+                  <div className="text-[11px] font-mono tracking-[0.22em] text-[#cbb689] uppercase mb-1.5">
+                    1937 · 阳明堡战役英烈志 · {hud.levelChapterLabel}
+                  </div>
+                  <h2 className="text-2xl sm:text-3xl font-black tracking-[0.14em] text-[#fde68a] mb-1">
+                    壮烈殉国 · 永垂不朽
+                  </h2>
+                  <div className="text-xs font-semibold text-amber-200/90 tracking-wider mb-3">
+                    {hud.levelTitle}
+                  </div>
+
+                  <p className="text-xs text-[#d6cab3] leading-relaxed max-w-md mx-auto mb-4 px-2">
+                    {hud.defeatReason ?? hud.defeatClosingLine}
+                  </p>
+
+                  {/* Current Run Combat Record */}
+                  <div className="grid grid-cols-3 gap-2.5 border-y border-dashed border-[#8c7853]/55 py-3.5 mb-3.5">
+                    <div className="bg-[#0d0c09]/85 border border-[#6e5d3f]/55 px-2.5 py-2.5">
+                      <div className="text-[10px] text-[#b4a486] mb-1">本局坚守时长</div>
+                      <div className="font-mono tabular-nums text-lg font-black text-[#fbf4e4]">
+                        {formatTime(hud.elapsedTime)}
+                      </div>
+                    </div>
+                    <div className="bg-[#0d0c09]/85 border border-[#6e5d3f]/55 px-2.5 py-2.5">
+                      <div className="text-[10px] text-[#b4a486] mb-1">本局歼敌总数</div>
+                      <div className="font-mono tabular-nums text-lg font-black text-red-300">
+                        {hud.totalKills} <span className="text-xs font-normal text-[#cfc3aa]">名</span>
+                      </div>
+                    </div>
+                    <div className="bg-[#0d0c09]/85 border border-[#6e5d3f]/55 px-2.5 py-2.5">
+                      <div className="text-[10px] text-[#b4a486] mb-1">最高抵御波次</div>
+                      <div className="font-mono tabular-nums text-lg font-black text-amber-300">
+                        第 {hud.endlessWave} 波
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Historical Best Record Block */}
+                  <div className="bg-[#1a150c]/90 border border-amber-500/45 px-3.5 py-2.5 mb-5 text-xs">
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <span className="text-[11px] font-semibold tracking-wider text-amber-300">
+                        历史最佳战绩（本地存档）
+                      </span>
+                      {hud.endlessNewRecord && (
+                        <span className="px-2 py-0.5 text-[10px] font-bold bg-amber-500/25 border border-amber-400 text-amber-200">
+                          ★ 刷新历史纪录！
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-[#e9dec7]">
+                      <span>最长坚守：{formatTime(hud.endlessBest.bestTime)}</span>
+                      <span className="text-[#6e5d3f]">|</span>
+                      <span>最多歼敌：{hud.endlessBest.bestKills} 名</span>
+                      <span className="text-[#6e5d3f]">|</span>
+                      <span>最高波次：第 {hud.endlessBest.bestWave} 波</span>
+                    </div>
+                  </div>
+
+                  {/* Action Buttons */}
+                  <div className="flex items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={handleReturnToChapters}
+                      className="px-4 py-2 bg-[#231e16] hover:bg-[#30291e] text-[#e7dbc2] border border-[#7c6a4a] font-semibold text-xs tracking-wide rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5"
+                    >
+                      <LayoutGrid className="w-3.5 h-3.5" />
+                      <span>返回选关</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRestart}
+                      className="px-5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs tracking-wide rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>再战一次</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Victory / Defeat Retro Battlefield Telegram Rating Card (战地战报评分卡) */}
-            {(hud.phase === 'VICTORY' || hud.phase === 'DEFEAT') && (() => {
+            {(hud.phase === 'VICTORY' || (hud.phase === 'DEFEAT' && !hud.isEndlessLevel)) && (() => {
               const report = computeBattleReport(hud);
               const isWin = hud.phase === 'VICTORY';
               const nextChapter = getNextLevel(hud.levelId);
               return (
-                <div className="absolute inset-0 bg-[#090d14]/80 flex items-center justify-center p-4 sm:p-6">
-                  <div className="relative w-full max-w-[496px] bg-[#181510]/98 border-2 border-[#8c7853]/80 shadow-2xl p-5 sm:p-6 text-[#f3ead8]">
+                <div className="absolute inset-0 bg-[#090d14]/80 flex items-start sm:items-center justify-center p-3 sm:p-6 overflow-y-auto touch-scroll-y z-40">
+                  <div className="relative w-full max-w-[496px] bg-[#181510]/98 border-2 border-[#8c7853]/80 shadow-2xl p-4 sm:p-6 text-[#f3ead8] my-auto">
                     {/* Inner vintage telegram hairline frame */}
                     <div className="pointer-events-none absolute inset-1.5 border border-dashed border-[#8c7853]/35" />
 
@@ -2827,6 +3444,37 @@ export default function App() {
           </div>
         </div>
       </main>
+
+      {/* Touch-only Multi-Touch Virtual Joystick & Ergonomic Action Pad (strictly hidden on desktop) */}
+      {isTouchDevice && (
+        <MobileControls engineRef={engineRef} canvasRef={canvasRef} hud={hud} />
+      )}
+
+      {/* Portrait Orientation Prompt Overlay for Touch Devices (auto-hides in landscape + manual dismiss button) */}
+      {isTouchDevice && isPortrait && !portraitDismissed && (
+        <div className="fixed inset-0 z-50 bg-[#090e16]/88 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center">
+          <div className="max-w-xs w-full bg-[#111927]/95 border border-amber-400/55 px-6 py-7 shadow-2xl flex flex-col items-center gap-4">
+            <div className="w-14 h-14 rounded-full bg-amber-500/15 border border-amber-400/60 flex items-center justify-center text-amber-300">
+              <Smartphone className="w-7 h-7 -rotate-90 transition-transform" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-100 tracking-wide mb-1.5">
+                建议横屏夜袭
+              </h3>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                请将手机横屏旋转以获得最佳夜袭体验
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPortraitDismissed(true)}
+              className="mt-1 min-h-[44px] px-6 py-2 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-bold text-xs tracking-wider rounded-sm transition-all cursor-pointer"
+            >
+              继续游玩
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -81,6 +81,13 @@ export class GameRenderer {
       return off;
     }
 
+    if (level.terrainStyle === 'endless_last_stand') {
+      this.paintEndlessLastStandTerrain(ctx, level);
+      this.terrainCache = off;
+      this.cachedLevelId = level.id;
+      return off;
+    }
+
     // 1. Bright moonlit / pre-dawn soil base driven by active level palette
     ctx.fillStyle = pal.soil;
     ctx.fillRect(0, 0, w, h);
@@ -1192,16 +1199,19 @@ export class GameRenderer {
     }
     this.drawBloodAndCasings(ctx, engine);
 
-    // 2b. Level 5 collapsible wooden roadblock bridge across mid-highway gully
+    // 2b. Level 5 collapsible wooden roadblock bridge & left evacuation wooden bridge
     if (engine.roadblockBridge) {
       this.drawRoadblockBridge(ctx, engine);
+    }
+    if (engine.defenseBridge) {
+      this.drawDefenseBridge(ctx, engine);
     }
 
     // 3. Extraction zone / Level 5 West Defense Line, north fence breach, recon points & fuel depot stencil
     this.drawNorthBreach(ctx, engine);
     if (engine.isDefenseLevel()) {
       this.drawDefenseLine(ctx, engine);
-    } else {
+    } else if (!engine.isEndlessLevel()) {
       this.drawExtractionZone(ctx, engine);
     }
     this.drawReconPoints(ctx, engine);
@@ -1281,11 +1291,14 @@ export class GameRenderer {
       }
     }
 
-    // 9. Living enemies
+    // 9. Living enemies & Level 5 Armored Truck
     for (const e of engine.enemies) {
       if (e.alive) {
         this.drawEnemy(ctx, e, engine.takedownCandidate === e, engine.time);
       }
+    }
+    if (engine.armoredTruck && engine.armoredTruck.alive) {
+      this.drawArmoredTruck(ctx, engine);
     }
 
     // 9b. Level 6 Wounded Escort Ally (林小栓)
@@ -1309,11 +1322,14 @@ export class GameRenderer {
     // 12. Whisper-light moonlit tint ONLY (strictly <= 0.11 alpha, 0 in dusk Level 1, Level 5, Level 6!)
     this.drawMoonlightTint(ctx, engine);
 
-    // 12b. Subtle horizon fireglows (Level 5 eastern airfield glow, Level 6 western fire + eastern dawn river glow)
+    // 12b. Subtle horizon fireglows & Level 6 Advancing Fire Front wall
     if (engine.currentLevel.terrainStyle === 'roadblock_defense') {
       this.drawRightEdgeFireglow(ctx, engine);
     } else if (engine.currentLevel.terrainStyle === 'fire_breakout') {
       this.drawBreakoutEdgeGlows(ctx, engine);
+    }
+    if (engine.currentLevel.advancingFireFront && engine.fireFrontX > -20) {
+      this.drawAdvancingFireFront(ctx, engine);
     }
 
     // 13. Warm-yellow sweeping searchlight beams & aircraft warning glows
@@ -2408,8 +2424,14 @@ export class GameRenderer {
       ctx.stroke();
     }
 
-    // Subtle crouching cover ring if pinned near enemies
-    if (a.crouching) {
+    // Kneeling / panting urgent rescue ring when wounded comrade drops to one knee!
+    if (a.kneeling) {
+      ctx.strokeStyle = `rgba(250, 204, 21, ${(0.65 + pulse * 0.35).toFixed(3)})`;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(x, y, 17 + pulse * 3, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (a.crouching) {
       ctx.strokeStyle = 'rgba(250, 204, 21, 0.55)';
       ctx.lineWidth = 1.25;
       ctx.setLineDash([4, 3]);
@@ -2432,7 +2454,7 @@ export class GameRenderer {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(a.angle);
-    const scale = a.crouching ? 0.88 : 1.0;
+    const scale = a.kneeling ? 0.8 : a.crouching ? 0.88 : 1.0;
     ctx.scale(scale, scale);
 
     // Contact shadow
@@ -2443,7 +2465,7 @@ export class GameRenderer {
 
     // Uneven limping footsteps + white leg bandage
     if (!inWater) {
-      const limp = Math.sin(a.stepTimer) * 2.2;
+      const limp = a.kneeling ? 0 : Math.sin(a.stepTimer) * 2.2;
       ctx.fillStyle = '#1e293b';
       ctx.fillRect(-4 + limp, -8, 5, 4);
       // Bandaged wounded right leg (white gauze with red dot)
@@ -2472,6 +2494,14 @@ export class GameRenderer {
     // Small defensive pistol held close
     ctx.fillStyle = '#334155';
     ctx.fillRect(4, 2, 8, 3);
+    if (a.muzzleFlash > 0) {
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(14, 3.5, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(12, 2.5, 4, 2);
+    }
 
     // Peaked cap with subtle head-wrap bandage stripe
     ctx.fillStyle = '#0ea5e9';
@@ -2491,18 +2521,18 @@ export class GameRenderer {
     const topY = y - 28;
     ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
     ctx.fillRect(x - barW / 2 - 2, topY - 12, barW + 4, 19);
-    ctx.strokeStyle = lowHp ? '#f87171' : a.boostTimer > 0 ? '#4ade80' : '#38bdf8';
+    ctx.strokeStyle = a.kneeling ? '#fde047' : lowHp ? '#f87171' : a.boostTimer > 0 ? '#4ade80' : '#38bdf8';
     ctx.lineWidth = 1;
     ctx.strokeRect(x - barW / 2 - 1.5, topY - 11.5, barW + 3, 18);
 
     // Tiny green medical cross left of name
-    ctx.fillStyle = lowHp ? '#f87171' : '#4ade80';
+    ctx.fillStyle = a.kneeling ? '#fde047' : lowHp ? '#f87171' : '#4ade80';
     ctx.fillRect(x - 15, topY - 9, 2, 6);
     ctx.fillRect(x - 17, topY - 7, 6, 2);
 
     ctx.font = 'bold 9px "Noto Sans SC", monospace';
     ctx.textAlign = 'left';
-    ctx.fillStyle = lowHp ? '#fecaca' : '#e0f2fe';
+    ctx.fillStyle = a.kneeling ? '#fef08a' : lowHp ? '#fecaca' : '#e0f2fe';
     ctx.fillText(a.name, x - 9, topY - 3);
 
     // HP bar
@@ -2511,6 +2541,294 @@ export class GameRenderer {
     ctx.fillRect(x - barW / 2, topY + 1, barW, barH);
     ctx.fillStyle = lowHp ? '#ef4444' : a.hp <= 3 ? '#facc15' : '#4ade80';
     ctx.fillRect(x - barW / 2, topY + 1, Math.round(barW * ratio), barH);
+
+    // Overhead pulsing [E] 拉起 badge when wounded comrade is kneeling!
+    if (a.kneeling) {
+      const bobY = Math.round(Math.sin(engine.time * 8) * 2.5);
+      ctx.fillStyle = 'rgba(24, 18, 6, 0.92)';
+      ctx.fillRect(x - 30, topY - 30 + bobY, 60, 15);
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(x - 29.5, topY - 29.5 + bobY, 59, 14);
+      ctx.font = 'bold 10px "Noto Sans SC", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText('[E] 拉起', x, topY - 19 + bobY);
+    }
+
+    ctx.restore();
+  }
+
+  private paintEndlessLastStandTerrain(ctx: CanvasRenderingContext2D, level: LevelConfig): void {
+    const w = level.mapSize.width;
+    const h = level.mapSize.height;
+    const pal = level.terrain;
+
+    // Bright scorched-earth battlefield floor (high contrast, zero dark vignette!)
+    ctx.fillStyle = pal.soil;
+    ctx.fillRect(0, 0, w, h);
+
+    for (let y = 0; y < h; y += 8) {
+      for (let x = 0; x < w; x += 8) {
+        const hv = hash2d(x * 1.13, y * 1.07);
+        if (hv < 0.19) {
+          ctx.fillStyle = pal.soilDark;
+          ctx.fillRect(x, y, 8, 8);
+        } else if (hv > 0.85) {
+          ctx.fillStyle = pal.soilLight;
+          ctx.fillRect(x, y, 4, 4);
+        }
+      }
+    }
+
+    // Crossroad dirt approach tracks radiating from central last-stand command post
+    ctx.fillStyle = pal.road ?? '#8a7a63';
+    ctx.fillRect(0, h / 2 - 54, w, 108);
+    ctx.fillRect(w / 2 - 54, 0, 108, h);
+    ctx.fillStyle = pal.roadEdge ?? '#756651';
+    ctx.fillRect(0, h / 2 - 58, w, 4);
+    ctx.fillRect(0, h / 2 + 54, w, 4);
+    ctx.fillRect(w / 2 - 58, 0, 4, h);
+    ctx.fillRect(w / 2 + 54, 0, 4, h);
+
+    // Central raised command stone apron
+    ctx.fillStyle = '#736d65';
+    ctx.fillRect(w / 2 - 120, h / 2 - 96, 240, 192);
+    ctx.strokeStyle = '#9c9284';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(w / 2 - 118, h / 2 - 94, 236, 188);
+
+    // Subtle heroic red-gold painted command ring at center
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.arc(w / 2, h / 2, 62, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Outer perimeter grass/trench rim
+    ctx.fillStyle = pal.grass;
+    ctx.fillRect(0, 0, w, 24);
+    ctx.fillRect(0, h - 24, w, 24);
+    ctx.fillRect(0, 0, 22, h);
+    ctx.fillRect(w - 22, 0, 22, h);
+  }
+
+  private drawDefenseBridge(ctx: CanvasRenderingContext2D, engine: GameEngine): void {
+    const br = engine.defenseBridge;
+    if (!br) return;
+    const x = Math.round(br.x);
+    const y = Math.round(br.y);
+    const w = Math.round(br.w);
+    const h = Math.round(br.h);
+    const ratio = Math.max(0, br.hp / br.maxHp);
+    const lowHp = ratio <= 0.4;
+
+    ctx.save();
+    // Shallow drainage ditch beneath wooden evacuation bridge
+    ctx.fillStyle = '#3d4c57';
+    ctx.fillRect(x + 8, y - 10, w - 16, h + 20);
+    ctx.fillStyle = '#536878';
+    ctx.fillRect(x + 14, y - 6, w - 28, h + 12);
+
+    // Bridge deck timber planks
+    ctx.fillStyle = br.hitFlash > 0 ? '#fef08a' : '#9a7144';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = lowHp ? '#ef4444' : '#5c3f21';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+
+    // Horizontal plank seams & damage scorches
+    for (let py = y + 10; py < y + h - 4; py += 12) {
+      ctx.fillStyle = '#6f4e2a';
+      ctx.fillRect(x + 3, py, w - 6, 2);
+      if (ratio < 0.7 && (py * 7) % 3 === 0) {
+        ctx.fillStyle = 'rgba(24, 24, 27, 0.45)';
+        ctx.fillRect(x + 14, py - 4, w - 28, 6);
+      }
+    }
+
+    // Timber guardrails along top and bottom edges of bridge
+    ctx.fillStyle = '#c49a68';
+    ctx.fillRect(x - 2, y - 4, w + 4, 6);
+    ctx.fillRect(x - 2, y + h - 2, w + 4, 6);
+    ctx.fillStyle = '#4a3118';
+    for (let px = x + 4; px < x + w; px += 18) {
+      ctx.fillRect(px, y - 5, 5, 8);
+      ctx.fillRect(px, y + h - 3, 5, 8);
+    }
+
+    // Overhead bridge label & crisp durability bar
+    const cx = x + w / 2;
+    const barW = 78;
+    const labelY = y - 24;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    ctx.fillRect(cx - barW / 2 - 4, labelY - 12, barW + 8, 22);
+    ctx.strokeStyle = lowHp ? '#ef4444' : '#f59e0b';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(cx - barW / 2 - 3.5, labelY - 11.5, barW + 7, 21);
+
+    ctx.font = 'bold 9px "Noto Sans SC", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = lowHp ? '#fca5a5' : '#fde68a';
+    ctx.fillText(`撤离木桥 ${Math.round(br.hp)}%`, cx, labelY - 2);
+
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(cx - barW / 2, labelY + 2, barW, 5);
+    ctx.fillStyle = lowHp ? '#ef4444' : ratio <= 0.7 ? '#f59e0b' : '#4ade80';
+    ctx.fillRect(cx - barW / 2, labelY + 2, Math.round(barW * ratio), 5);
+    ctx.restore();
+  }
+
+  private drawArmoredTruck(ctx: CanvasRenderingContext2D, engine: GameEngine): void {
+    const t = engine.armoredTruck;
+    if (!t || !t.alive) return;
+    const x = Math.round(t.x);
+    const y = Math.round(t.y);
+    const hw = Math.round(t.w / 2);
+    const hh = Math.round(t.h / 2);
+    const flashing = t.hitFlash > 0;
+    const pulse = 0.5 + 0.5 * Math.sin(engine.time * 8);
+
+    ctx.save();
+    // Shadow beneath chassis
+    ctx.fillStyle = 'rgba(10, 14, 22, 0.42)';
+    ctx.fillRect(x - hw + 3, y - hh + 6, t.w, t.h);
+
+    // Heavy rubber wheels protruding slightly at top & bottom
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(x - hw + 10, y - hh - 4, 18, 6);
+    ctx.fillRect(x + hw - 26, y - hh - 4, 20, 6);
+    ctx.fillRect(x - hw + 10, y + hh - 2, 18, 6);
+    ctx.fillRect(x + hw - 26, y + hh - 2, 20, 6);
+
+    // Main armored steel hull (facing WEST)
+    ctx.fillStyle = flashing ? '#ffffff' : '#4b5548';
+    ctx.fillRect(x - hw, y - hh, t.w, t.h);
+    ctx.strokeStyle = '#1f2937';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x - hw, y - hh, t.w, t.h);
+
+    if (!flashing) {
+      // Rear cargo/engine bed (weak flank/rear zone!)
+      ctx.fillStyle = '#3f473c';
+      ctx.fillRect(x + 4, y - hh + 4, hw - 8, t.h - 8);
+      ctx.strokeStyle = `rgba(251, 191, 36, ${(0.45 + pulse * 0.45).toFixed(3)})`;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x + 6, y - hh + 6, hw - 12, t.h - 12);
+
+      // Sloped steel FRONTAL ARMOR SHIELD (ricochet bumper on west nose!)
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(x - hw - 3, y - hh + 2, 12, t.h - 4);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(x - hw - 3, y - hh + 4, 4, t.h - 8);
+
+      // Cab armored windshield slit & rising-sun hood badge
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(x - hw + 18, y - hh + 8, 8, t.h - 16);
+      ctx.fillStyle = '#dc2626';
+      ctx.beginPath();
+      ctx.arc(x - hw + 11, y, 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Roof MG turret cupola
+      ctx.fillStyle = '#334155';
+      ctx.beginPath();
+      ctx.arc(x - 8, y, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Turret MG barrel aiming toward player
+      const ang = Math.atan2(engine.player.y - y, engine.player.x - (x - 8));
+      ctx.save();
+      ctx.translate(x - 8, y);
+      ctx.rotate(ang);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(4, -2, 20, 4);
+      if (t.muzzleFlash > 0) {
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(22, -4, 9, 8);
+      }
+      ctx.restore();
+    }
+
+    // Overhead Armored Truck health bar & weakspot tactical tip
+    const barW = 86;
+    const topY = y - hh - 20;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.fillRect(x - barW / 2 - 4, topY - 12, barW + 8, 22);
+    ctx.strokeStyle = '#ef4444';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(x - barW / 2 - 3.5, topY - 11.5, barW + 7, 21);
+
+    ctx.font = 'bold 9px "Noto Sans SC", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fecaca';
+    ctx.fillText(`装甲卡车 ${Math.round(t.hp)}% (炸侧翼/油桶)`, x, topY - 2);
+
+    const hpRatio = Math.max(0, t.hp / t.maxHp);
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(x - barW / 2, topY + 2, barW, 5);
+    ctx.fillStyle = hpRatio > 0.5 ? '#ef4444' : '#f97316';
+    ctx.fillRect(x - barW / 2, topY + 2, Math.round(barW * hpRatio), 5);
+    ctx.restore();
+  }
+
+  private drawAdvancingFireFront(ctx: CanvasRenderingContext2D, engine: GameEngine): void {
+    const fx = engine.fireFrontX;
+    const h = engine.worldHeight;
+    const t = engine.time;
+
+    ctx.save();
+    // Charred scorched ember zone behind the advancing fire wall (0 .. fx)
+    if (fx > 0) {
+      const grad = ctx.createLinearGradient(Math.max(0, fx - 140), 0, fx + 18, 0);
+      grad.addColorStop(0, 'rgba(69, 18, 8, 0.62)');
+      grad.addColorStop(0.75, 'rgba(180, 45, 12, 0.48)');
+      grad.addColorStop(1, 'rgba(251, 146, 60, 0.08)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, fx + 18, h);
+    }
+
+    // Animated jagged tongues of flame right along the advancing fire front
+    for (let fy = 8; fy < h; fy += 18) {
+      const wave = Math.sin(t * 9.5 + fy * 0.09) * 9 + Math.cos(t * 5.2 + fy * 0.17) * 5;
+      const tipX = fx + wave;
+      // Outer red-orange flame lick
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.85)';
+      ctx.fillRect(Math.round(tipX - 18), fy - 7, 22, 16);
+      // Mid bright orange core
+      ctx.fillStyle = 'rgba(249, 115, 22, 0.92)';
+      ctx.fillRect(Math.round(tipX - 10), fy - 5, 16, 12);
+      // Hot yellow-white flame tip
+      ctx.fillStyle = 'rgba(254, 240, 138, 0.95)';
+      ctx.fillRect(Math.round(tipX - 3), fy - 3, 9, 6);
+    }
+
+    // Crisp heat warning line & vertical label so player knows exact danger boundary
+    ctx.strokeStyle = 'rgba(254, 240, 138, 0.75)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.moveTo(fx + 10, 0);
+    ctx.lineTo(fx + 10, h);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    if (fx > 24) {
+      ctx.fillStyle = 'rgba(28, 12, 6, 0.88)';
+      ctx.fillRect(Math.round(fx + 16), 92, 66, 18);
+      ctx.strokeStyle = '#fb923c';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(Math.round(fx + 16.5), 92.5, 65, 17);
+      ctx.font = 'bold 10px "Noto Sans SC", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#fed7aa';
+      ctx.fillText('🔥 烈焰火线', Math.round(fx + 20), 105);
+    }
 
     ctx.restore();
   }
@@ -4014,7 +4332,21 @@ export class GameRenderer {
     const isGunner = e.kind === 'gunner';
     const isOfficer = e.kind === 'officer';
     const isGrenadier = e.kind === 'grenadier';
+    const isBayonet = e.kind === 'bayonet';
+    const isSapper = e.kind === 'sapper';
     const flashing = e.hitFlash > 0;
+
+    // Crimson rush aura when bayonet trooper / close infantry charges a reloading player!
+    if (e.reloadRushTimer > 0) {
+      const pulse = 0.5 + 0.5 * Math.sin(time * 18);
+      ctx.save();
+      ctx.strokeStyle = `rgba(239, 68, 68, ${(0.55 + pulse * 0.45).toFixed(3)})`;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(x, y, e.radius + 5 + pulse * 2.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Target brackets if player is in backstab or "?" counter-kill range
     if (isTakedownTarget) {
@@ -4054,6 +4386,17 @@ export class GameRenderer {
         ctx.fillStyle = '#fde047';
         ctx.fillRect(-12, -5, 2, 10);
       }
+    } else if (isSapper) {
+      // Heavy red-orange TNT demolition satchel pack on sapper's back!
+      ctx.fillStyle = flashing ? '#ffffff' : '#b91c1c';
+      ctx.fillRect(-14, -8, 8, 16);
+      if (!flashing) {
+        ctx.fillStyle = '#f97316';
+        ctx.fillRect(-13, -6, 6, 12);
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(-12, -4, 4, 3);
+        ctx.fillRect(-12, 1, 4, 3);
+      }
     } else if (isGrenadier) {
       ctx.fillStyle = flashing ? '#ffffff' : '#78350f';
       ctx.fillRect(-13, -8, 7, 16);
@@ -4076,13 +4419,17 @@ export class GameRenderer {
       }
     }
 
-    // Torso & shoulders — high-contrast bright ochre (#eab308 / #d97706) so enemies pop cleanly!
+    // Torso & shoulders — high-contrast distinct silhouettes per enemy class
     if (flashing) {
       ctx.fillStyle = '#ffffff';
     } else if (isGunner) {
       ctx.fillStyle = '#d97706'; // Heavy vivid ochre armor
     } else if (isOfficer) {
       ctx.fillStyle = '#d97706'; // Command ochre coat
+    } else if (isBayonet) {
+      ctx.fillStyle = '#dc2626'; // Crimson-accented assault bayonet trooper
+    } else if (isSapper) {
+      ctx.fillStyle = '#ea580c'; // Demolition orange-ochre sapper coat
     } else if (isGrenadier) {
       ctx.fillStyle = '#4d7c0f'; // Crisp olive-green tactical vest
     } else {
@@ -4120,6 +4467,15 @@ export class GameRenderer {
         ctx.fillStyle = '#fde047';
         ctx.fillRect(3, -7, 1, 2);
         ctx.fillRect(3, 5, 1, 2);
+      } else if (isBayonet) {
+        // White assault cross-sash across chest
+        ctx.fillStyle = '#fef2f2';
+        ctx.fillRect(-4, -8, 4, 16);
+        ctx.fillStyle = '#eab308';
+        ctx.fillRect(-6, -9, 3, 18);
+      } else if (isSapper) {
+        ctx.fillStyle = '#fde047';
+        ctx.fillRect(-4, -7, 5, 14);
       } else if (isGrenadier) {
         ctx.fillStyle = '#92400e';
         ctx.fillRect(-5, -9, 9, 4);
@@ -4143,6 +4499,23 @@ export class GameRenderer {
       ctx.fillRect(5, 2, 12, 3);
       ctx.fillStyle = flashing ? '#ffffff' : '#475569';
       ctx.fillRect(11, 1, 5, 2);
+    } else if (isBayonet) {
+      // Long rifle + gleaming silver fixed bayonet blade!
+      ctx.fillRect(4, 2, 16, 3);
+      ctx.fillStyle = flashing ? '#ffffff' : '#78350f';
+      ctx.fillRect(-1, 2, 7, 3);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(19, 2, 11, 2);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(28, 2, 3, 1);
+    } else if (isSapper) {
+      // Held demolition bundle charge in hands
+      ctx.fillStyle = flashing ? '#ffffff' : '#dc2626';
+      ctx.fillRect(5, -3, 9, 7);
+      if (!flashing) {
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(8, -1, 3, 3);
+      }
     } else if (isGrenadier) {
       ctx.fillRect(4, 3, 13, 3);
       ctx.fillStyle = flashing ? '#ffffff' : '#78350f';
@@ -4182,6 +4555,27 @@ export class GameRenderer {
         ctx.fillStyle = '#0f172a';
         ctx.fillRect(5, -5, 3, 10);
       }
+    } else if (isBayonet) {
+      ctx.fillStyle = flashing ? '#ffffff' : '#991b1b';
+      ctx.beginPath();
+      ctx.arc(1, 0, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+      if (!flashing) {
+        // White assault headband
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(2, -5, 3, 10);
+        ctx.fillStyle = '#ef4444';
+        ctx.fillRect(3, -1, 2, 2);
+      }
+    } else if (isSapper) {
+      ctx.fillStyle = flashing ? '#ffffff' : '#c2410c';
+      ctx.beginPath();
+      ctx.arc(1, 0, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+      if (!flashing) {
+        ctx.fillStyle = '#fde047';
+        ctx.fillRect(2, -4, 4, 8);
+      }
     } else if (isGrenadier) {
       ctx.fillStyle = flashing ? '#ffffff' : '#3f6212';
       ctx.beginPath();
@@ -4219,7 +4613,7 @@ export class GameRenderer {
       ctx.restore();
     }
 
-    // Highlight Level 5 Northern Dispatch Courier with golden aura & crisp tag
+    // Priority class badges: Courier / Sapper / Bayonet Rush / Officer chevron
     if (e.isCourier) {
       const pulse = 0.5 + 0.5 * Math.sin(time * 7);
       ctx.save();
@@ -4235,6 +4629,84 @@ export class GameRenderer {
       ctx.fillRect(x - 30, gy - 11, 60, 14);
       ctx.fillStyle = '#fde047';
       ctx.fillText('★ 传令军官', x, gy);
+      ctx.restore();
+    } else if (isSapper) {
+      const gy = y - e.radius - (e.hp < e.maxHp ? 22 : 16);
+      ctx.save();
+      ctx.font = 'bold 10px "Noto Sans SC", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(67, 20, 7, 0.9)';
+      ctx.fillRect(x - 24, gy - 11, 48, 14);
+      ctx.strokeStyle = '#fb923c';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x - 23.5, gy - 10.5, 47, 13);
+      ctx.fillStyle = '#fed7aa';
+      ctx.fillText('💣 工兵', x, gy);
+      ctx.restore();
+    } else if (e.overheatTimer > 0) {
+      // Heavy machine gunner overheat / reload pause — clear counter-attack window
+      const gy = y - e.radius - (e.hp < e.maxHp ? 24 : 18);
+      const ratio = Math.min(1, Math.max(0, e.overheatTimer / 2.2));
+      ctx.save();
+      ctx.font = 'bold 10px "Noto Sans SC", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(12, 42, 68, 0.92)';
+      ctx.fillRect(x - 27, gy - 12, 54, 17);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x - 26.5, gy - 11.5, 53, 16);
+      ctx.fillStyle = '#bae6fd';
+      ctx.fillText('散热换弹', x, gy - 2);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(x - 22, gy + 1, 44, 3);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(x - 22, gy + 1, Math.round(44 * ratio), 3);
+      ctx.restore();
+    } else if (e.panicDodgeTimer > 0) {
+      const gy = y - e.radius - (e.hp < e.maxHp ? 22 : 16);
+      ctx.save();
+      ctx.font = 'bold 10px "Noto Sans SC", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(127, 29, 29, 0.92)';
+      ctx.fillRect(x - 22, gy - 11, 44, 14);
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x - 21.5, gy - 10.5, 43, 13);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText('! 散开', x, gy);
+      ctx.restore();
+    } else if (e.reloadRushTimer > 0) {
+      const gy = y - e.radius - (e.hp < e.maxHp ? 22 : 16);
+      ctx.save();
+      ctx.font = 'bold 10px "Noto Sans SC", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(127, 29, 29, 0.92)';
+      ctx.fillRect(x - 26, gy - 11, 52, 14);
+      ctx.fillStyle = '#fecaca';
+      ctx.fillText('突刺猛扑!', x, gy);
+      ctx.restore();
+    } else if (e.suppressTimer > 0) {
+      const gy = y - e.radius - (e.hp < e.maxHp ? 22 : 16);
+      ctx.save();
+      ctx.font = 'bold 10px "Noto Sans SC", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(124, 45, 18, 0.9)';
+      ctx.fillRect(x - 26, gy - 11, 52, 14);
+      ctx.strokeStyle = '#fb923c';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x - 25.5, gy - 10.5, 51, 13);
+      ctx.fillStyle = '#fed7aa';
+      ctx.fillText('火力压制', x, gy);
+      ctx.restore();
+    } else if (e.coverHoldTimer > 0) {
+      const gy = y - e.radius - (e.hp < e.maxHp ? 22 : 16);
+      ctx.save();
+      ctx.font = 'bold 10px "Noto Sans SC", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(x - 22, gy - 11, 44, 14);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillText('掩体躲避', x, gy);
       ctx.restore();
     } else if (isOfficer && e.alertPopTimer <= 0 && !showSuspicion) {
       // Subtle priority chevron above Officers so players spot whistle-callers instantly
@@ -4299,8 +4771,11 @@ export class GameRenderer {
       ctx.fillStyle = '#fca5a5';
       ctx.fillText(`追击 ${e.chaseTimer.toFixed(1)}s`, x, gy);
       ctx.restore();
-    } else if (e.state === 'patrol' && e.lookAtTimer > 0) {
-      // Distracted sentry turning toward village dog bark or water splash
+    } else if (
+      e.state === 'patrol' &&
+      (e.lookAtTimer > 0 || e.investigateScanTimer > 0 || e.investigatePos !== null)
+    ) {
+      // Sentry investigating gunshot/footstep/explosion or scanning around last sound
       ctx.save();
       const gy = y - e.radius - (e.hp < e.maxHp ? 21 : 16);
       ctx.font = 'bold 10px "Noto Sans SC", monospace';
@@ -4308,7 +4783,11 @@ export class GameRenderer {
       ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
       ctx.fillRect(x - 20, gy - 10, 40, 13);
       ctx.fillStyle = '#fde047';
-      ctx.fillText('? 张望', x, gy);
+      ctx.fillText(
+        e.investigateScanTimer > 0 || e.lookAtTimer > 0 ? '? 张望' : '? 搜查',
+        x,
+        gy
+      );
       ctx.restore();
     }
   }
@@ -4908,6 +5387,30 @@ export class GameRenderer {
       );
     }
 
+    // 2bb. Level 6 Wounded Ally pull-up / assist [E] prompt
+    if (engine.allyAssistCandidate && engine.woundedAlly && engine.woundedAlly.hp > 0) {
+      const a = engine.woundedAlly;
+      this.drawPixelKeycapE(
+        ctx,
+        Math.round(a.x),
+        Math.round(a.y - (a.kneeling ? 52 : 42) + bob),
+        a.kneeling ? '#fde047' : '#4ade80',
+        a.kneeling ? '拉起·领补给' : '扶他一把·加速'
+      );
+    }
+
+    // 2bbb. Level 5 Armored Truck side/rear flank demolition [E] prompt
+    if (engine.truckBombCandidate && engine.armoredTruck && engine.armoredTruck.alive) {
+      const t = engine.armoredTruck;
+      this.drawPixelKeycapE(
+        ctx,
+        Math.round(t.x + 22),
+        Math.round(t.y - t.h / 2 - 34 + bob),
+        '#fb923c',
+        '侧翼贴炸'
+      );
+    }
+
     // 3. Searchlight Power Generator [E] prompt
     if (engine.generator && engine.generatorCandidate && !engine.generator.destroyed) {
       const gx = Math.round(engine.generator.x + engine.generator.w / 2);
@@ -5017,17 +5520,6 @@ export class GameRenderer {
       const dx = Math.round(engine.ammoDepot.x + engine.ammoDepot.w / 2);
       const dy = Math.round(engine.ammoDepot.y - 10 + bob);
       this.drawPixelKeycapE(ctx, dx, dy, '#fde047', '补给手榴弹');
-    }
-
-    // 3f. Level 6 Wounded Ally [E] assist / speed boost prompt
-    if (engine.woundedAlly && engine.woundedAlly.hp > 0 && engine.allyAssistCandidate) {
-      this.drawPixelKeycapE(
-        ctx,
-        Math.round(engine.woundedAlly.x),
-        Math.round(engine.woundedAlly.y - 36 + bob),
-        '#4ade80',
-        '扶他一把·加速'
-      );
     }
 
     // 4. Nearby Red Oil Barrel [E] quick-fuse prompt
@@ -5235,7 +5727,35 @@ export class GameRenderer {
         engine.currentLevel.combatMode ??
         (engine.currentLevel.allowShooting === false ? 'recon_only' : 'firearm');
 
-      if (reticleMode === 'recon_only') {
+      const isMobileAutoAim =
+        engine.input.touchActive &&
+        !engine.input.touchManualAimActive &&
+        engine.input.touchManualAimTimer <= 0;
+
+      if (isMobileAutoAim) {
+        if (overHostile && reticleMode !== 'recon_only') {
+          // Crisp red target-lock brackets around the auto-aimed enemy
+          ctx.save();
+          ctx.strokeStyle = 'rgba(248, 113, 113, 0.92)';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(mx, my, 13, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(mx - 1.5, my - 1.5, 3, 3);
+          ctx.restore();
+        } else {
+          // Subtle directional dot along player's facing vector
+          ctx.save();
+          ctx.globalAlpha = 0.42;
+          ctx.strokeStyle = '#e2e8f0';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(mx, my, 5, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      } else if (reticleMode === 'recon_only') {
         // Minimalist scout observation reticle (no firearm targeting)
         ctx.strokeStyle = 'rgba(226, 232, 240, 0.85)';
         ctx.lineWidth = 1.5;

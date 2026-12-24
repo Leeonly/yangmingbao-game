@@ -120,6 +120,40 @@ export interface RoadblockBridge extends Rect {
   craterSlowDuration: number;
 }
 
+export interface DefenseBridge extends Rect {
+  id: string;
+  label: string;
+  hp: number;
+  maxHp: number;
+  hitFlash: number;
+}
+
+export interface ArmoredTruck {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  angle: number;
+  hp: number;
+  maxHp: number;
+  speed: number;
+  alive: boolean;
+  hitFlash: number;
+  fireCooldown: number;
+  burstRemaining: number;
+  burstTimer: number;
+  muzzleFlash: number;
+  ramCooldown: number;
+  smokeTimer: number;
+}
+
+export interface EndlessBestRecord {
+  bestTime: number;
+  bestKills: number;
+  bestWave: number;
+}
+
 export interface WoundedAlly {
   id: string;
   name: string;
@@ -133,12 +167,22 @@ export interface WoundedAlly {
   invulnTimer: number;
   hitFlash: number;
   crouching: boolean;
+  kneeling: boolean;
+  exhaustDist: number;
+  kneelCooldown: number;
   boostTimer: number;
   boostCooldown: number;
   lagShoutCooldown: number;
   stepTimer: number;
   stuckTimer: number;
   avoidDir: number;
+  // Tactical AI: throttled decision timer, smart trailing anchor, hazard dodge & cover fire
+  aiDecisionTimer: number;
+  cachedFollowPos: Vec2 | null;
+  cachedDodgeDir: Vec2 | null;
+  coverFireCooldown: number;
+  muzzleFlash: number;
+  coverShoutCooldown: number;
 }
 
 export interface MortarStrike {
@@ -252,7 +296,7 @@ export interface Searchlight {
   alertTracking: boolean;
 }
 
-export type EnemyKind = 'infantry' | 'gunner' | 'officer' | 'grenadier';
+export type EnemyKind = 'infantry' | 'gunner' | 'officer' | 'grenadier' | 'bayonet' | 'sapper';
 
 export interface Enemy {
   id: string;
@@ -312,6 +356,26 @@ export interface Enemy {
   isCourier?: boolean;
   // Temporary heightened vigilance (e.g., village dog bark, wire cut, generator sabotage): widens FOV
   vigilantTimer: number;
+  // Bayonet trooper reload-punish charge burst & Level 5 sapper demolition cooldown
+  reloadRushTimer: number;
+  sabotageCooldown: number;
+  // Upgraded Tactical AI fields (throttled every 0.25-0.38s for 60fps performance)
+  aiDecisionTimer: number;
+  investigatePos: Vec2 | null;
+  investigateScanTimer: number;
+  losLostTimer: number;
+  shotsFiredSinceCover: number;
+  coverTarget: Vec2 | null;
+  coverHoldTimer: number;
+  coverSearchCooldown: number;
+  flankSide: number;
+  suppressTimer: number;
+  suppressTarget: Vec2 | null;
+  overheatTimer: number;
+  guardingOfficerId: string | null;
+  guardTimer: number;
+  panicDodgeTimer: number;
+  panicDodgeDir: Vec2 | null;
 }
 
 export interface Grenade {
@@ -370,6 +434,10 @@ export interface Player {
   inSorghum: boolean;
   inWater: boolean;
   waterNoiseTimer: number;
+  // Instantaneous velocity & post-roll vulnerability window for smart enemy AI
+  vx: number;
+  vy: number;
+  rollRecoverTimer: number;
 }
 
 export type BulletWeaponKind = 'player' | 'rifle' | 'mg' | 'pistol';
@@ -569,7 +637,8 @@ export interface LevelConfig {
     | 'river_crossing'
     | 'wire_trench'
     | 'roadblock_defense'
-    | 'fire_breakout';
+    | 'fire_breakout'
+    | 'endless_last_stand';
   allowShooting?: boolean;
   combatMode?: 'firearm' | 'recon_only' | 'stealth_blade';
   requireExtractionSignal?: boolean;
@@ -579,6 +648,11 @@ export interface LevelConfig {
   defenseDuration?: number;
   defenseLineX?: number;
   defenseMaxBreaches?: number;
+  defenseBridge?: Omit<DefenseBridge, 'hitFlash'>;
+  armoredTruckSpawnTime?: number;
+  advancingFireFront?: { startX: number; maxX: number; speed: number };
+  riverHoldDuration?: number;
+  isEndless?: boolean;
   playerMaxGrenades?: number;
   playerMagSize?: number;
   playerStartAmmo?: number;
@@ -676,6 +750,13 @@ export interface HudSnapshot {
   reloadProgress: number;
   hasFirearm: boolean;
   bridgeDestroyed: boolean;
+  hasDefenseBridge: boolean;
+  defenseBridgeHp: number;
+  defenseBridgeMaxHp: number;
+  armoredTruckActive: boolean;
+  armoredTruckHp: number;
+  armoredTruckMaxHp: number;
+  armoredTruckDestroyed: boolean;
   courierSpawned: boolean;
   courierKilled: boolean;
   ammoDepotReady: boolean;
@@ -685,10 +766,20 @@ export interface HudSnapshot {
   allyHp: number;
   allyMaxHp: number;
   allyLagging: boolean;
+  allyKneeling: boolean;
   allyBoostActive: boolean;
   allyInExtraction: boolean;
   playerInExtraction: boolean;
   breakoutProgressPct: number;
+  hasFireFront: boolean;
+  fireFrontX: number;
+  riverHoldActive: boolean;
+  riverHoldCountdown: number;
+  riverHoldDuration: number;
+  isEndlessLevel: boolean;
+  endlessWave: number;
+  endlessBest: EndlessBestRecord;
+  endlessNewRecord: boolean;
   campaignSummary?: string;
   combatMode: 'firearm' | 'recon_only' | 'stealth_blade';
   allowShooting: boolean;
@@ -721,6 +812,8 @@ export interface HudSnapshot {
   chainExplosions: number;
   extractionReady: boolean;
   rollReadyRatio: number;
+  rollCooldownLeft: number;
+  interactPrompt: InteractPromptInfo | null;
   rapidFireLeft: number;
   playerNearTopLeft: boolean;
   alarmFlash: number;
@@ -732,4 +825,10 @@ export interface HudSnapshot {
     B: string;
     C: string;
   };
+}
+
+export interface InteractPromptInfo {
+  label: string;
+  urgent: boolean;
+  hold: boolean;
 }

@@ -21,6 +21,7 @@ import {
   instantiateBunkers,
   instantiateBurningWrecks,
   instantiateCoreIntelBox,
+  instantiateDefenseBridge,
   instantiateDogPost,
   instantiateEnemies,
   instantiateGenerator,
@@ -38,6 +39,7 @@ import type {
   Aircraft,
   AlertStatus,
   AmmoDepot,
+  ArmoredTruck,
   Barrel,
   BloodDecal,
   Bullet,
@@ -45,7 +47,9 @@ import type {
   Bunker,
   BurningWreck,
   CoreIntelBox,
+  DefenseBridge,
   DogPost,
+  EndlessBestRecord,
   Enemy,
   EnemyKind,
   ExplosionWave,
@@ -77,6 +81,12 @@ import type {
   WireBreachNode,
   WoundedAlly,
 } from './types';
+import {
+  isLevelUnlockedInSave,
+  loadSave,
+  recordEndlessResult,
+  saveMuteSetting,
+} from '../save';
 
 export const VIEWPORT_WIDTH = 1200;
 export const VIEWPORT_HEIGHT = 800;
@@ -129,6 +139,13 @@ export interface InputState {
   shiftJustPressed: boolean;
   grenadeJustPressed: boolean;
   reloadJustPressed: boolean;
+  // Mobile touch controls state (inert on desktop)
+  touchActive: boolean;
+  joyX: number;
+  joyY: number;
+  joyMagnitude: number;
+  touchManualAimActive: boolean;
+  touchManualAimTimer: number;
 }
 
 export class GameEngine {
@@ -149,6 +166,8 @@ export class GameEngine {
   public bunkers: Bunker[] = [];
   public ammoDepot: AmmoDepot | null = null;
   public roadblockBridge: RoadblockBridge | null = null;
+  public defenseBridge: DefenseBridge | null = null;
+  public armoredTruck: ArmoredTruck | null = null;
   public woundedAlly: WoundedAlly | null = null;
   public mortarStrikes: MortarStrike[] = [];
   public burningWrecks: BurningWreck[] = [];
@@ -240,24 +259,41 @@ export class GameEngine {
   private sorghumSfxTimer = 0;
   private waterRippleTimer = 0;
 
-  // Level 5: 90s highway defense state
+  // Level 5: 90s highway defense + wooden bridge + armored truck state
   public defenseCountdown = 0;
   public defenseBreaches = 0;
   public courierSpawned = false;
   public courierKilled = false;
   public coreIntelDropped = true;
   public ammoDepotCandidate = false;
+  public armoredTruckSpawned = false;
+  public armoredTruckDestroyed = false;
+  public truckBombCandidate = false;
+  private ricochetHintCooldown = 0;
   private artilleryTimer = 3.2;
   private emberSpawnTimer = 0;
 
-  // Level 6: Fire breakout + wounded ally escort state
+  // Level 6: Fire breakout + advancing fire front + wounded ally escort + 15s riverbank hold state
   public allyAssistCandidate = false;
+  public fireFrontX = -100;
+  private fireBurnTimer = 0;
+  private fireParticleTimer = 0;
+  public riverHoldActive = false;
+  public riverHoldCountdown = 0;
+  private riverHoldWaveTimer = 0;
+  private lastRiverHoldBeepSec = 6;
   private nextMortarId = 1;
   private mortarSpawnTimer = 5.5;
   private breakoutStartRadioPlayed = false;
   private allyLagRadioPlayed = false;
   private blockadeBrokenRadioPlayed = false;
   private riverWaitNoticeCooldown = 0;
+
+  // Level 7: Endless Last Stand state
+  public endlessWave = 1;
+  public endlessBest: EndlessBestRecord = { bestTime: 0, bestKills: 0, bestWave: 1 };
+  public endlessNewRecord = false;
+  private endlessBarrelTimer = 28;
 
   public takedownCandidate: Enemy | null = null;
   public plantCandidate: Aircraft | null = null;
@@ -284,6 +320,7 @@ export class GameEngine {
   private wireSnipTickAccum = 0;
   private bombBeepAccum = 0;
   private bunkerBeepAccum = 0;
+  private runSoundTimer = 0;
   private lastCountdownBeepSec = 11;
   private hudCallback: ((snap: HudSnapshot) => void) | null = null;
   private lastHudPush = 0;
@@ -303,7 +340,23 @@ export class GameEngine {
     shiftJustPressed: false,
     grenadeJustPressed: false,
     reloadJustPressed: false,
+    touchActive: false,
+    joyX: 0,
+    joyY: 0,
+    joyMagnitude: 0,
+    touchManualAimActive: false,
+    touchManualAimTimer: 0,
   };
+
+  public resetTouchInputs(): void {
+    this.input.joyX = 0;
+    this.input.joyY = 0;
+    this.input.joyMagnitude = 0;
+    this.input.touchManualAimActive = false;
+    this.input.touchManualAimTimer = 0;
+    this.input.mouseDown = false;
+    this.input.eHeld = false;
+  }
 
   public get worldWidth(): number {
     return this.currentLevel.mapSize.width;
@@ -315,6 +368,10 @@ export class GameEngine {
 
   constructor(onHudUpdate?: (snap: HudSnapshot) => void) {
     this.hudCallback = onHudUpdate ?? null;
+    const saved = loadSave();
+    soundEngine.setMuted(saved.settings.isMuted);
+    const startId = Math.max(1, Math.min(6, saved.unlockedLevel));
+    this.currentLevel = getLevelById(startId);
     this.resetWorld('TITLE');
   }
 
@@ -361,6 +418,9 @@ export class GameEngine {
       inSorghum: false,
       inWater: false,
       waterNoiseTimer: 0,
+      vx: 0,
+      vy: 0,
+      rollRecoverTimer: 0,
     };
   }
 
@@ -370,6 +430,33 @@ export class GameEngine {
 
   public isEscortLevel(): boolean {
     return Boolean(this.currentLevel.woundedAllySpawn);
+  }
+
+  public isEndlessLevel(): boolean {
+    return Boolean(this.currentLevel.isEndless);
+  }
+
+  private loadEndlessBest(): EndlessBestRecord {
+    const saved = loadSave().endlessBest;
+    return {
+      bestTime: saved.bestSurvivalSeconds,
+      bestKills: saved.bestKills,
+      bestWave: saved.bestWave,
+    };
+  }
+
+  private recordEndlessBest(): void {
+    const { save, isNewRecord } = recordEndlessResult(
+      this.elapsedTime,
+      this.totalKills,
+      this.endlessWave
+    );
+    this.endlessBest = {
+      bestTime: save.endlessBest.bestSurvivalSeconds,
+      bestKills: save.endlessBest.bestKills,
+      bestWave: save.endlessBest.bestWave,
+    };
+    this.endlessNewRecord = isNewRecord;
   }
 
   public getDefenseWave(): number {
@@ -391,6 +478,8 @@ export class GameEngine {
     this.bunkers = instantiateBunkers(lvl);
     this.ammoDepot = instantiateAmmoDepot(lvl);
     this.roadblockBridge = instantiateRoadblockBridge(lvl);
+    this.defenseBridge = instantiateDefenseBridge(lvl);
+    this.armoredTruck = null;
     this.woundedAlly = instantiateWoundedAlly(lvl);
     this.mortarStrikes = [];
     this.burningWrecks = instantiateBurningWrecks(lvl);
@@ -479,14 +568,29 @@ export class GameEngine {
     this.courierKilled = false;
     this.coreIntelDropped = !lvl.coreIntelDropsFromCourier;
     this.ammoDepotCandidate = false;
+    this.armoredTruckSpawned = false;
+    this.armoredTruckDestroyed = false;
+    this.truckBombCandidate = false;
+    this.ricochetHintCooldown = 0;
     this.artilleryTimer = 3.2;
     this.emberSpawnTimer = 0;
     this.allyAssistCandidate = false;
+    this.fireFrontX = lvl.advancingFireFront ? lvl.advancingFireFront.startX : -100;
+    this.fireBurnTimer = 0;
+    this.fireParticleTimer = 0;
+    this.riverHoldActive = false;
+    this.riverHoldCountdown = lvl.riverHoldDuration ?? 0;
+    this.riverHoldWaveTimer = 0;
+    this.lastRiverHoldBeepSec = 6;
     this.mortarSpawnTimer = 5.5;
     this.breakoutStartRadioPlayed = false;
     this.allyLagRadioPlayed = false;
     this.blockadeBrokenRadioPlayed = false;
     this.riverWaitNoticeCooldown = 0;
+    this.endlessWave = 1;
+    this.endlessBest = this.loadEndlessBest();
+    this.endlessNewRecord = false;
+    this.endlessBarrelTimer = 28;
     this.takedownCandidate = null;
     this.plantCandidate = null;
     this.reconCandidate = null;
@@ -509,8 +613,16 @@ export class GameEngine {
     this.input.eJustPressed = false;
     this.input.shiftJustPressed = false;
     this.input.grenadeJustPressed = false;
+    this.input.reloadJustPressed = false;
+    this.input.mouseDown = false;
+    this.input.eHeld = false;
+    this.input.joyX = 0;
+    this.input.joyY = 0;
+    this.input.joyMagnitude = 0;
+    this.input.touchManualAimActive = false;
+    this.input.touchManualAimTimer = 0;
 
-    // Level 5 (Roadblock Defense) & Level 6 (Fire Breakout) begin immediately in high-intensity combat!
+    // Level 5 (Roadblock Defense), Level 6 (Fire Breakout), & Level 7 (Endless) begin immediately in combat!
     if (lvl.startInCombat) {
       this.alertStatus = 'ALERT';
       if (this.isDefenseLevel()) {
@@ -532,6 +644,13 @@ export class GameEngine {
           }
         }
         this.activateReinforcements(4.4);
+      } else if (this.isEndlessLevel()) {
+        for (const e of this.enemies) {
+          e.state = 'alert';
+          e.suspicion = 1;
+          e.fireCooldown = 0.75 + Math.random() * 0.45;
+        }
+        this.activateReinforcements(3.6);
       }
     }
 
@@ -541,7 +660,11 @@ export class GameEngine {
 
   public loadLevel(levelId: number, nextPhase: GamePhase = 'PLAYING'): boolean {
     const target = getLevelById(levelId);
-    if (nextPhase === 'PLAYING' && (!target.unlocked || !target.playable)) {
+    const saved = loadSave();
+    if (
+      nextPhase === 'PLAYING' &&
+      (!target.playable || !isLevelUnlockedInSave(target.id, saved))
+    ) {
       return false;
     }
     this.currentLevel = target;
@@ -565,9 +688,19 @@ export class GameEngine {
     this.resetWorld('TITLE');
   }
 
+  public syncFromResetSave(): void {
+    soundEngine.setMuted(false);
+    soundEngine.setBgmPaused(true);
+    this.currentLevel = getLevelById(1);
+    this.endlessBest = this.loadEndlessBest();
+    this.endlessNewRecord = false;
+    this.resetWorld('TITLE');
+  }
+
   public advanceToNextLevel(): { started: boolean; nextLevel: LevelConfig | null } {
     const next = getNextLevel(this.currentLevel.id);
-    if (next && next.unlocked && next.playable) {
+    const saved = loadSave();
+    if (next && next.playable && isLevelUnlockedInSave(next.id, saved)) {
       this.loadLevel(next.id, 'PLAYING');
       return { started: true, nextLevel: next };
     }
@@ -604,6 +737,7 @@ export class GameEngine {
 
   public toggleMute(): boolean {
     const muted = soundEngine.toggleMute();
+    saveMuteSetting(muted);
     this.pushHud(true);
     return muted;
   }
@@ -621,9 +755,13 @@ export class GameEngine {
     if (this.phase !== 'PLAYING') return;
     if (
       (this.extractionCountdownActive && this.extractionCountdown <= 15) ||
-      (this.isDefenseLevel() && this.defenseCountdown <= 15) ||
+      (this.isDefenseLevel() &&
+        (this.defenseCountdown <= 15 || Boolean(this.armoredTruck && this.armoredTruck.alive))) ||
       (this.isEscortLevel() &&
-        (this.player.x >= 980 || (this.woundedAlly !== null && this.woundedAlly.hp <= 2)))
+        (this.riverHoldActive ||
+          this.player.x >= 980 ||
+          (this.woundedAlly !== null && this.woundedAlly.hp <= 2))) ||
+      (this.isEndlessLevel() && this.endlessWave >= 4)
     ) {
       soundEngine.setBgmMode('URGENT');
     } else if (
@@ -770,36 +908,55 @@ export class GameEngine {
           !this.decapitationChallengeCompleted && hasUncollectedClue
             ? '拾取'
             : undefined;
+      } else if (obj.id === 'obj_endless_survive') {
+        obj.current = this.totalKills;
+        obj.target = Math.max(10, this.endlessWave * 10);
+        obj.completed = false;
+        obj.badgeText = `第${this.endlessWave}波`;
       } else if (obj.id === 'obj_escort_ally') {
         const ally = this.woundedAlly;
         const allyInExt = ally ? pointInRect(ally.x, ally.y, extZone) : false;
         const bothInExt = inExtraction && allyInExt;
+        const hasRiverHold = Boolean(this.currentLevel.riverHoldDuration);
+        const holdDone = hasRiverHold
+          ? this.riverHoldActive && this.riverHoldCountdown <= 0
+          : bothInExt;
         obj.current = ally ? ally.hp : 0;
         obj.target = ally ? ally.maxHp : 5;
-        obj.completed = Boolean(ally && ally.hp > 0 && bothInExt);
+        obj.completed = Boolean(ally && ally.hp > 0 && holdDone);
         if (ally) {
           const lagging = dist(this.player.x, this.player.y, ally.x, ally.y) > 250;
           obj.badgeText =
             ally.hp <= 0
               ? '阵亡'
-              : ally.boostTimer > 0
-                ? '加速跟进'
-                : lagging
-                  ? '掉队!'
-                  : `${ally.hp}/${ally.maxHp}`;
+              : ally.kneeling
+                ? '半跪按E'
+                : ally.boostTimer > 0
+                  ? '加速跟进'
+                  : lagging
+                    ? '掉队!'
+                    : `${ally.hp}/${ally.maxHp}`;
         }
       } else if (obj.id === 'obj_extract') {
         if (this.isEscortLevel()) {
           const ally = this.woundedAlly;
           const allyInExt = ally ? pointInRect(ally.x, ally.y, extZone) : false;
           const bothInExt = Boolean(ally && ally.hp > 0 && inExtraction && allyInExt);
-          obj.current = bothInExt ? 1 : 0;
-          obj.completed = bothInExt;
-          obj.badgeText = bothInExt
+          const hasRiverHold = Boolean(this.currentLevel.riverHoldDuration);
+          const holdDone = hasRiverHold
+            ? Boolean(ally && ally.hp > 0 && this.riverHoldActive && this.riverHoldCountdown <= 0)
+            : bothInExt;
+          obj.current = holdDone ? 1 : 0;
+          obj.completed = holdDone;
+          obj.badgeText = holdDone
             ? '全体归队'
-            : inExtraction && !allyInExt
-              ? '等林小栓'
-              : '东岸归队';
+            : hasRiverHold && this.riverHoldActive
+              ? `死守 ${Math.ceil(this.riverHoldCountdown)}s`
+              : inExtraction && !allyInExt
+                ? '等林小栓'
+                : hasRiverHold
+                  ? '东岸死守'
+                  : '东岸归队';
         } else if (this.currentLevel.requireExtractionSignal) {
           obj.current = this.extractionSignalSent ? 1 : 0;
           obj.completed = this.extractionSignalSent && this.extractionSignalAnimTimer <= 0;
@@ -831,6 +988,52 @@ export class GameEngine {
     const extractObj = this.objectives.find((o) => o.id === 'obj_extract');
     if (extractObj) return !extractObj.locked;
     return this.aircraft.every((a) => a.state === 'destroyed');
+  }
+
+  private getInteractPrompt(): HudSnapshot['interactPrompt'] {
+    if (this.phase !== 'PLAYING') return null;
+    if (this.allyAssistCandidate && this.woundedAlly) {
+      return this.woundedAlly.kneeling
+        ? { label: '拉起战友', urgent: true, hold: false }
+        : { label: '扶战友', urgent: false, hold: false };
+    }
+    if (this.takedownCandidate) {
+      return { label: '暗杀', urgent: true, hold: false };
+    }
+    if (this.clueCandidate) {
+      return { label: '拾情报', urgent: true, hold: false };
+    }
+    if (this.coreIntelCandidate) {
+      return { label: '窃密', urgent: true, hold: false };
+    }
+    if (this.truckBombCandidate) {
+      return { label: '贴炸药', urgent: true, hold: false };
+    }
+    if (this.extractionSignalCandidate) {
+      return { label: '发信号', urgent: true, hold: false };
+    }
+    if (this.generatorCandidate) {
+      return { label: '断电源', urgent: true, hold: false };
+    }
+    if (this.wireCutCandidate) {
+      return { label: '按住剪网', urgent: true, hold: true };
+    }
+    if (this.bunkerPlantCandidate) {
+      return { label: '炸碉堡', urgent: true, hold: false };
+    }
+    if (this.reconCandidate) {
+      return { label: '按住标记', urgent: true, hold: true };
+    }
+    if (this.plantCandidate) {
+      return { label: '按住装药', urgent: true, hold: true };
+    }
+    if (this.barrelCandidate) {
+      return { label: '点油桶', urgent: false, hold: false };
+    }
+    if (this.ammoDepotCandidate) {
+      return { label: '补弹药', urgent: false, hold: false };
+    }
+    return null;
   }
 
   public getHudSnapshot(): HudSnapshot {
@@ -897,6 +1100,13 @@ export class GameEngine {
           : 0,
       hasFirearm: combatMode === 'firearm',
       bridgeDestroyed: this.roadblockBridge?.destroyed ?? false,
+      hasDefenseBridge: this.defenseBridge !== null,
+      defenseBridgeHp: this.defenseBridge?.hp ?? 0,
+      defenseBridgeMaxHp: this.defenseBridge?.maxHp ?? 100,
+      armoredTruckActive: Boolean(this.armoredTruck && this.armoredTruck.alive),
+      armoredTruckHp: this.armoredTruck?.hp ?? 0,
+      armoredTruckMaxHp: this.armoredTruck?.maxHp ?? 100,
+      armoredTruckDestroyed: this.armoredTruckDestroyed,
       courierSpawned: this.courierSpawned,
       courierKilled: this.courierKilled,
       ammoDepotReady: (this.ammoDepot?.cooldown ?? 1) <= 0,
@@ -908,6 +1118,7 @@ export class GameEngine {
       allyLagging:
         this.woundedAlly !== null &&
         dist(this.player.x, this.player.y, this.woundedAlly.x, this.woundedAlly.y) > 250,
+      allyKneeling: Boolean(this.woundedAlly?.kneeling),
       allyBoostActive: (this.woundedAlly?.boostTimer ?? 0) > 0,
       allyInExtraction:
         this.woundedAlly !== null &&
@@ -920,6 +1131,15 @@ export class GameEngine {
       breakoutProgressPct: this.isEscortLevel()
         ? Math.round(clamp(((this.player.x - 120) / (1332 - 120)) * 100, 0, 100))
         : 0,
+      hasFireFront: Boolean(this.currentLevel.advancingFireFront),
+      fireFrontX: this.fireFrontX,
+      riverHoldActive: this.riverHoldActive,
+      riverHoldCountdown: this.riverHoldCountdown,
+      riverHoldDuration: this.currentLevel.riverHoldDuration ?? 0,
+      isEndlessLevel: this.isEndlessLevel(),
+      endlessWave: this.endlessWave,
+      endlessBest: { ...this.endlessBest },
+      endlessNewRecord: this.endlessNewRecord,
       campaignSummary: this.currentLevel.dialogue.campaignSummary,
       combatMode,
       allowShooting: this.currentLevel.allowShooting !== false,
@@ -929,7 +1149,9 @@ export class GameEngine {
       extractionSignalSent: this.extractionSignalSent,
       coreIntelLabel: this.coreIntelBox.label,
       aliveEnemies: this.getAliveEnemyCount(),
-      maxEnemiesCap: this.currentLevel.reinforcements.maxAliveEnemies,
+      maxEnemiesCap: this.isEndlessLevel()
+        ? Math.min(20, 8 + this.endlessWave * 2)
+        : this.currentLevel.reinforcements.maxAliveEnemies,
       reinforcementIncoming: this.pendingReinforcement !== null,
       reinforcementGateLabel: this.pendingReinforcement
         ? this.pendingReinforcement.gate.label
@@ -955,6 +1177,8 @@ export class GameEngine {
       chainExplosions: this.chainExplosions,
       extractionReady: this.isExtractionReady(),
       rollReadyRatio,
+      rollCooldownLeft: this.player.rollCooldown,
+      interactPrompt: this.getInteractPrompt(),
       rapidFireLeft: this.player.rapidFireTimer,
       playerNearTopLeft: this.player.x - this.cameraX < 330 && this.player.y < 235,
       alarmFlash: this.alarmFlash,
@@ -989,6 +1213,11 @@ export class GameEngine {
 
   private randomReinforceDelay(): number {
     const { minInterval, maxInterval } = this.currentLevel.reinforcements;
+    if (this.isEndlessLevel()) {
+      const lo = Math.max(2.6, minInterval - (this.endlessWave - 1) * 0.55);
+      const hi = Math.max(4.4, maxInterval - (this.endlessWave - 1) * 0.72);
+      return lo + Math.random() * Math.max(0.4, hi - lo);
+    }
     return minInterval + Math.random() * (maxInterval - minInterval);
   }
 
@@ -1151,17 +1380,25 @@ export class GameEngine {
     const visionBlockers = this.getVisionBlockers();
     const solidColliders = this.getSolidColliders();
 
-    // Decay sandbag hit flash timers
+    // Decay sandbag & bridge hit flash timers
     for (const o of this.obstacles) {
       if (o.hitFlash > 0) o.hitFlash = Math.max(0, o.hitFlash - dt);
+    }
+    if (this.defenseBridge && this.defenseBridge.hitFlash > 0) {
+      this.defenseBridge.hitFlash = Math.max(0, this.defenseBridge.hitFlash - dt);
+    }
+    if (this.ricochetHintCooldown > 0) {
+      this.ricochetHintCooldown = Math.max(0, this.ricochetHintCooldown - dt);
     }
 
     this.updateDefenseMode(dt);
     if (this.phase !== 'PLAYING') return;
+    this.updateEndlessMode(dt);
+    if (this.phase !== 'PLAYING') return;
 
     this.updatePlayer(dt, solidColliders, visionBlockers);
     this.updateCamera(dt);
-    this.updateEscortAndMortars(dt, solidColliders);
+    this.updateEscortAndMortars(dt, solidColliders, visionBlockers);
     if (this.phase !== 'PLAYING') return;
     this.updateDogPost(dt);
     this.updateLootPickups();
@@ -1184,9 +1421,12 @@ export class GameEngine {
     // Sync dynamic BGM phase (stealth 70 BPM / combat 128 BPM / final-15s urgent 146 BPM)
     this.syncBgmMode();
 
-    // Sync generic mission objectives & check victory (only mandatory objectives required)
+    // Sync generic mission objectives & check victory (endless mode has no victory endpoint)
     this.syncObjectives();
-    if (this.objectives.filter((o) => !o.optional).every((o) => o.completed)) {
+    if (
+      !this.isEndlessLevel() &&
+      this.objectives.filter((o) => !o.optional).every((o) => o.completed)
+    ) {
       if (this.isEscortLevel() && this.currentLevel.dialogue.keyNodes.riverArrived) {
         this.showRadioLine(this.currentLevel.dialogue.keyNodes.riverArrived, '营部电台', 4.5);
       }
@@ -1331,6 +1571,244 @@ export class GameEngine {
         this.pushHud(true);
       }
     }
+
+    // Level 5 Armored Truck arrival at ~45s remaining
+    const truckSpawnAt = this.currentLevel.armoredTruckSpawnTime ?? 0;
+    if (truckSpawnAt > 0 && !this.armoredTruckSpawned && this.defenseCountdown <= truckSpawnAt) {
+      this.armoredTruckSpawned = true;
+      this.armoredTruck = {
+        id: 'l5_armored_truck',
+        x: this.worldWidth - 36,
+        y: 400,
+        w: 98,
+        h: 54,
+        angle: Math.PI,
+        hp: 100,
+        maxHp: 100,
+        speed: 33,
+        alive: true,
+        hitFlash: 0,
+        fireCooldown: 1.5,
+        burstRemaining: 0,
+        burstTimer: 0,
+        muzzleFlash: 0,
+        ramCooldown: 0.9,
+        smokeTimer: 0,
+      };
+      soundEngine.playTruckHorn();
+      this.addShake(7.5);
+      this.showRadioLine(
+        '警告！东侧公路驶入日军装甲卡车！正面步枪跳弹，用手榴弹炸侧翼或引爆公路油桶！',
+        '营部电台',
+        4.6
+      );
+      this.spawnFloatingText(
+        this.worldWidth - 260,
+        348,
+        '日军装甲卡车来袭！正面跳弹，用手榴弹或油桶摧毁！',
+        '#f87171'
+      );
+      this.pushHud(true);
+    }
+
+    this.updateArmoredTruck(dt);
+  }
+
+  private updateArmoredTruck(dt: number): void {
+    const truck = this.armoredTruck;
+    if (!truck || !truck.alive) return;
+
+    if (truck.hitFlash > 0) truck.hitFlash = Math.max(0, truck.hitFlash - dt);
+    if (truck.muzzleFlash > 0) truck.muzzleFlash = Math.max(0, truck.muzzleFlash - dt);
+    if (truck.fireCooldown > 0) truck.fireCooldown = Math.max(0, truck.fireCooldown - dt);
+    if (truck.ramCooldown > 0) truck.ramCooldown = Math.max(0, truck.ramCooldown - dt);
+
+    const stopX = (this.defenseBridge ? this.defenseBridge.x + this.defenseBridge.w : 146) + 54;
+    if (truck.x > stopX) {
+      // Slows over collapsed roadblock crater!
+      const overCrater =
+        this.roadblockBridge?.destroyed && truck.x >= 595 && truck.x <= 720;
+      const moveSpeed = overCrater ? truck.speed * 0.52 : truck.speed;
+      truck.x = Math.max(stopX, truck.x - moveSpeed * dt);
+
+      // Crush any sandbags directly in the armored truck's path
+      const truckRect: Rect = {
+        x: truck.x - truck.w / 2,
+        y: truck.y - truck.h / 2,
+        w: truck.w,
+        h: truck.h,
+      };
+      for (const o of this.obstacles) {
+        if (o.kind !== 'sandbag' || o.destroyed) continue;
+        const overlaps =
+          o.x < truckRect.x + truckRect.w &&
+          o.x + o.w > truckRect.x &&
+          o.y < truckRect.y + truckRect.h &&
+          o.y + o.h > truckRect.y;
+        if (overlaps) {
+          this.damageSandbag(o, o.maxHp + 20, o.x + o.w / 2, o.y + o.h / 2, Math.PI, true);
+        }
+      }
+    } else if (this.defenseBridge && this.defenseBridge.hp > 0 && truck.ramCooldown <= 0) {
+      truck.ramCooldown = 2.0;
+      this.damageDefenseBridge(16, '装甲卡车冲撞轰击木桥！');
+      if (this.phase !== 'PLAYING') return;
+    }
+
+    // Engine exhaust / damage smoke
+    truck.smokeTimer -= dt;
+    if (truck.smokeTimer <= 0) {
+      truck.smokeTimer = truck.hp <= 50 ? 0.08 : 0.22;
+      this.particles.push({
+        x: truck.x + truck.w * 0.44,
+        y: truck.y - 12 + (Math.random() - 0.5) * 14,
+        vx: 16 + Math.random() * 18,
+        vy: -14 - Math.random() * 16,
+        size: truck.hp <= 50 ? 5.5 : 3.5,
+        color: truck.hp <= 50 ? '#3f3f46' : '#94a3b8',
+        alpha: truck.hp <= 50 ? 0.65 : 0.35,
+        life: 0.65,
+        maxLife: 0.65,
+        drag: 0.94,
+      });
+    }
+
+    // Roof MG turret fires short 3-round bursts at player when within range
+    const p = this.player;
+    const dToP = dist(truck.x, truck.y, p.x, p.y);
+    const aToP = Math.atan2(p.y - truck.y, p.x - truck.x);
+    if (truck.burstRemaining > 0) {
+      truck.burstTimer -= dt;
+      if (truck.burstTimer <= 0) {
+        truck.burstRemaining--;
+        truck.burstTimer = 0.13;
+        truck.muzzleFlash = 0.08;
+        const spread = (Math.random() - 0.5) * 0.14;
+        const ang = aToP + spread;
+        const sx = truck.x - 10 + Math.cos(ang) * 20;
+        const sy = truck.y + Math.sin(ang) * 20;
+        this.bullets.push({
+          id: this.nextBulletId++,
+          x: sx,
+          y: sy,
+          prevX: truck.x - 10,
+          prevY: truck.y,
+          originX: sx,
+          originY: sy,
+          vx: Math.cos(ang) * 355,
+          vy: Math.sin(ang) * 355,
+          fromPlayer: false,
+          weaponKind: 'mg',
+          damage: 1,
+          life: 1.7,
+        });
+        soundEngine.playEnemyShot(true);
+      }
+    } else if (dToP <= 410 && truck.fireCooldown <= 0) {
+      truck.burstRemaining = 3;
+      truck.burstTimer = 0;
+      truck.fireCooldown = 2.35;
+    }
+  }
+
+  public damageDefenseBridge(amount: number, sourceLabel?: string): void {
+    const br = this.defenseBridge;
+    if (!br || br.hp <= 0 || this.phase !== 'PLAYING') return;
+    br.hp = Math.max(0, br.hp - amount);
+    br.hitFlash = 0.28;
+    this.addShake(6.5);
+    soundEngine.playBridgeHit();
+    const cx = br.x + br.w / 2;
+    const cy = br.y + br.h / 2;
+    this.spawnImpactSparks(cx + br.w * 0.35, cy + (Math.random() - 0.5) * 60, '#d97706', 10);
+    this.spawnImpactSparks(cx + br.w * 0.35, cy + (Math.random() - 0.5) * 60, '#fde047', 6);
+    this.spawnFloatingText(
+      cx + 26,
+      br.y - 12,
+      sourceLabel ? `${sourceLabel} (木桥 ${Math.round(br.hp)}%)` : `木桥受损！耐久 ${Math.round(br.hp)}%`,
+      '#f87171'
+    );
+    if (br.hp <= 0) {
+      this.createExplosionVisuals(cx, cy, 118, true);
+      soundEngine.playExplosion(true);
+      this.defeatReason = '王董堡撤离木桥耐久归零并坍塌，十连主力断绝撤离退路！';
+      this.phase = 'DEFEAT';
+      soundEngine.playDefeat();
+    }
+    this.pushHud(true);
+  }
+
+  private damageArmoredTruck(amount: number, reasonText?: string): void {
+    const truck = this.armoredTruck;
+    if (!truck || !truck.alive) return;
+    truck.hp = Math.max(0, truck.hp - amount);
+    truck.hitFlash = 0.16;
+    this.addShake(amount >= 40 ? 9.5 : 3.5);
+    this.spawnImpactSparks(truck.x, truck.y, '#fb923c', amount >= 40 ? 16 : 7);
+    if (reasonText && truck.hp > 0) {
+      this.spawnFloatingText(truck.x, truck.y - 38, `${reasonText} (-${amount})`, '#fde047');
+    }
+    if (truck.hp <= 0) {
+      truck.alive = false;
+      this.armoredTruckDestroyed = true;
+      this.totalKills += 3;
+      this.createExplosionVisuals(truck.x, truck.y, 134, true);
+      this.addShake(16);
+      soundEngine.playExplosion(true);
+      this.spawnFloatingText(truck.x, truck.y - 42, '日军装甲卡车彻底摧毁！', '#4ade80');
+      this.showRadioLine('干得漂亮！日军装甲卡车已被炸毁，继续守住木桥！', '营部电台', 3.8);
+      for (const e of this.enemies) {
+        if (!e.alive) continue;
+        if (dist(truck.x, truck.y, e.x, e.y) <= 118) {
+          const knockA = Math.atan2(e.y - truck.y, e.x - truck.x);
+          this.damageEnemy(e, 5, knockA);
+        }
+      }
+      this.pushHud(true);
+    }
+  }
+
+  private updateEndlessMode(dt: number): void {
+    if (!this.isEndlessLevel()) return;
+
+    const nextWave = 1 + Math.floor(this.elapsedTime / 30);
+    if (nextWave > this.endlessWave) {
+      this.endlessWave = nextWave;
+      soundEngine.playReinforcementWarning();
+      this.addShake(5.5);
+      const waveNote =
+        nextWave === 2
+          ? '第 2 波：敌军重机枪手加入围攻！'
+          : nextWave === 3
+            ? '第 3 波：日军军官压上！击杀军官夺取补给！'
+            : nextWave === 4
+              ? '第 4 波：投弹兵与刺刀兵全面合围！死守阵地！'
+              : `第 ${nextWave} 波敌军狂潮压上！血战到底！`;
+      this.spawnFloatingText(
+        this.player.x,
+        clamp(this.player.y - 42, 60, this.worldHeight - 60),
+        waveNote,
+        '#fde047'
+      );
+      this.showRadioLine(waveNote, '赵崇德营长', 3.6);
+      this.pushHud(true);
+    }
+
+    // Periodically replenish 1 exploded oil barrel every 30s so tactical blasts stay viable
+    this.endlessBarrelTimer -= dt;
+    if (this.endlessBarrelTimer <= 0) {
+      this.endlessBarrelTimer = 30;
+      const exploded = this.barrels.filter((b) => b.state === 'exploded');
+      if (exploded.length > 0) {
+        const picked = exploded[Math.floor(Math.random() * exploded.length)];
+        if (dist(picked.x, picked.y, this.player.x, this.player.y) > 70) {
+          picked.state = 'intact';
+          picked.igniteTimer = 0;
+          picked.chainDepth = 0;
+          this.spawnFloatingText(picked.x, picked.y - 22, '新油桶补给到位', '#fb923c');
+        }
+      }
+    }
   }
 
   private updateCamera(dt: number): void {
@@ -1345,7 +1823,11 @@ export class GameEngine {
     this.input.mouseY = this.input.mouseScreenY;
   }
 
-  private updateEscortAndMortars(dt: number, solidColliders: Rect[]): void {
+  private updateEscortAndMortars(
+    dt: number,
+    solidColliders: Rect[],
+    visionBlockers: Rect[]
+  ): void {
     if (!this.isEscortLevel()) return;
 
     // Opening breakout radio line right after 3s telegram fades
@@ -1360,13 +1842,65 @@ export class GameEngine {
       this.showRadioLine(this.currentLevel.dialogue.keyNodes.blockadeBroken, '突击队长', 3.4);
     }
 
-    // 1. Update Wounded Ally NPC (林小栓)
+    // 0. Advancing Fire Front (Level 6 creeping wall of flames from left airfield)
+    const fireCfg = this.currentLevel.advancingFireFront;
+    if (fireCfg) {
+      this.fireFrontX = Math.min(fireCfg.maxX, this.fireFrontX + fireCfg.speed * dt);
+      this.fireParticleTimer -= dt;
+      if (this.fireParticleTimer <= 0) {
+        this.fireParticleTimer = 0.06;
+        for (let k = 0; k < 3; k++) {
+          const fy = 26 + Math.random() * (this.worldHeight - 52);
+          this.particles.push({
+            x: this.fireFrontX - 4 + (Math.random() - 0.5) * 18,
+            y: fy,
+            vx: 22 + Math.random() * 34,
+            vy: -26 - Math.random() * 36,
+            size: 3 + Math.random() * 4.5,
+            color: Math.random() < 0.45 ? '#fde047' : Math.random() < 0.78 ? '#f97316' : '#dc2626',
+            alpha: 0.9,
+            life: 0.45 + Math.random() * 0.35,
+            maxLife: 0.8,
+            drag: 0.94,
+          });
+        }
+      }
+
+      if (this.player.x < this.fireFrontX + 10) {
+        this.fireBurnTimer += dt;
+        if (this.fireBurnTimer >= 0.85) {
+          this.fireBurnTimer = 0;
+          if (this.player.invulnTimer <= 0) {
+            this.damagePlayer(1);
+            this.spawnFloatingText(
+              this.player.x,
+              this.player.y - 32,
+              '烈焰火线灼烧！快向右突围！',
+              '#fb923c'
+            );
+            if (this.phase !== 'PLAYING') return;
+          }
+        }
+      } else {
+        this.fireBurnTimer = Math.max(0, this.fireBurnTimer - dt * 1.4);
+      }
+    }
+
+    // 1. Update Wounded Ally NPC (林小栓) — Smart trailing follow, hazard evasion & cover fire!
     const ally = this.woundedAlly;
     if (ally && ally.hp > 0) {
       if (ally.invulnTimer > 0) ally.invulnTimer = Math.max(0, ally.invulnTimer - dt);
       if (ally.hitFlash > 0) ally.hitFlash = Math.max(0, ally.hitFlash - dt);
       if (ally.boostTimer > 0) ally.boostTimer = Math.max(0, ally.boostTimer - dt);
       if (ally.boostCooldown > 0) ally.boostCooldown = Math.max(0, ally.boostCooldown - dt);
+      if (ally.kneelCooldown > 0) ally.kneelCooldown = Math.max(0, ally.kneelCooldown - dt);
+      if (ally.coverFireCooldown > 0) {
+        ally.coverFireCooldown = Math.max(0, ally.coverFireCooldown - dt);
+      }
+      if (ally.muzzleFlash > 0) ally.muzzleFlash = Math.max(0, ally.muzzleFlash - dt);
+      if (ally.coverShoutCooldown > 0) {
+        ally.coverShoutCooldown = Math.max(0, ally.coverShoutCooldown - dt);
+      }
       if (ally.lagShoutCooldown > 0) {
         ally.lagShoutCooldown = Math.max(0, ally.lagShoutCooldown - dt);
       }
@@ -1374,8 +1908,21 @@ export class GameEngine {
         this.riverWaitNoticeCooldown = Math.max(0, this.riverWaitNoticeCooldown - dt);
       }
 
-      // Check nearby enemies threatening the wounded ally
+      // Check fire front threatening ally
+      if (fireCfg && ally.x < this.fireFrontX + 12) {
+        if (!ally.kneeling) {
+          ally.x = Math.min(this.worldWidth - 20, ally.x + 26 * dt);
+        }
+        if (ally.x < this.fireFrontX - 6 && ally.invulnTimer <= 0) {
+          this.damageWoundedAlly(1);
+          if (this.phase !== 'PLAYING') return;
+        }
+      }
+
+      // Check nearby enemies threatening the wounded ally & close threats to player
       let nearestEnemyDist = Infinity;
+      let nearestEnemyToPlayer: Enemy | null = null;
+      let nearestEnemyToPlayerDist = Infinity;
       for (const e of this.enemies) {
         if (!e.alive) continue;
         const d = dist(ally.x, ally.y, e.x, e.y);
@@ -1384,6 +1931,11 @@ export class GameEngine {
         if (d <= e.radius + ally.radius + 10 && ally.invulnTimer <= 0) {
           this.damageWoundedAlly(1);
           if (this.phase !== 'PLAYING') return;
+        }
+        const dp = dist(this.player.x, this.player.y, e.x, e.y);
+        if (dp < nearestEnemyToPlayerDist) {
+          nearestEnemyToPlayerDist = dp;
+          nearestEnemyToPlayer = e;
         }
       }
 
@@ -1395,8 +1947,13 @@ export class GameEngine {
       const allyInExt = pointInRect(ally.x, ally.y, extZone);
       const dToPlayer = dist(ally.x, ally.y, this.player.x, this.player.y);
 
-      // Lagging behind callout + radio prompt
-      if (dToPlayer > 255 && !allyInExt) {
+      // Lagging behind or kneeling callout + radio prompt
+      if (ally.kneeling) {
+        if (ally.lagShoutCooldown <= 0) {
+          ally.lagShoutCooldown = 4.2;
+          this.spawnFloatingText(ally.x, ally.y - 28, '喘不过气了…快按 E 拉我一把！', '#fde047');
+        }
+      } else if (dToPlayer > 255 && !allyInExt) {
         if (ally.lagShoutCooldown <= 0) {
           ally.lagShoutCooldown = 5.5;
           this.spawnFloatingText(ally.x, ally.y - 26, '等等我，腿中弹了！', '#fde047');
@@ -1413,27 +1970,175 @@ export class GameEngine {
         this.spawnFloatingText(
           this.player.x,
           this.player.y - 30,
-          `掩护${ally.name}进入河岸接应点！`,
+          ally.kneeling
+            ? `${ally.name}半跪在路上！回去按 E 拉起他！`
+            : `掩护${ally.name}进入河岸接应点！`,
           '#4ade80'
         );
       }
 
-      // Target: follow player, or head straight into extraction zone once player is inside
-      const targetX = playerInExt ? extZone.x + extZone.w * 0.48 : this.player.x;
-      const targetY = playerInExt ? extZone.y + extZone.h * 0.5 : this.player.y;
-      const distToTarget = dist(ally.x, ally.y, targetX, targetY);
+      // Trigger 15-second Riverbank Hold once both player and ally reach the Hutuo River extraction zone!
+      const riverHoldDur = this.currentLevel.riverHoldDuration ?? 0;
+      if (riverHoldDur > 0 && playerInExt && allyInExt && !this.riverHoldActive) {
+        this.riverHoldActive = true;
+        this.riverHoldCountdown = riverHoldDur;
+        this.riverHoldWaveTimer = 1.3;
+        this.lastRiverHoldBeepSec = 6;
+        ally.kneeling = false;
+        soundEngine.playAlarmSiren();
+        this.addShake(6.5);
+        this.showRadioLine(
+          '全员抵达滹沱河岸！接应木船正在靠岸，死守河岸 15 秒击退反扑日军！',
+          '营部电台',
+          4.5
+        );
+        this.spawnFloatingText(
+          this.player.x - 40,
+          this.player.y - 38,
+          '死守河岸 15 秒！等待接应船靠岸！',
+          '#fbbf24'
+        );
+        this.pushHud(true);
+      }
 
-      // Check if ally is inside an imminent mortar blast circle -> scramble outward!
-      let dodgeAngle: number | null = null;
-      for (const m of this.mortarStrikes) {
-        const dm = dist(ally.x, ally.y, m.x, m.y);
-        if (dm < m.radius + 14) {
-          dodgeAngle = Math.atan2(ally.y - m.y, ally.x - m.x);
-          break;
+      // Throttled Ally Tactical Decision (every 0.25~0.32s): safe trailing spot + mortar/grenade dodge
+      ally.aiDecisionTimer -= dt;
+      if (ally.aiDecisionTimer <= 0) {
+        ally.aiDecisionTimer = 0.25 + Math.random() * 0.07;
+
+        // 1) Hazard check: evade BOTH mortar red circles AND active hand grenades!
+        let escapeVx = 0;
+        let escapeVy = 0;
+        for (const m of this.mortarStrikes) {
+          const dm = dist(ally.x, ally.y, m.x, m.y);
+          if (dm < m.radius + 24) {
+            const awayA = dm > 2 ? Math.atan2(ally.y - m.y, ally.x - m.x) : 0;
+            escapeVx += Math.cos(awayA);
+            escapeVy += Math.sin(awayA);
+          }
+        }
+        for (const g of this.grenades) {
+          const dg = dist(ally.x, ally.y, g.targetX, g.targetY);
+          if (dg < g.blastRadius + 24) {
+            const awayA = dg > 2 ? Math.atan2(ally.y - g.targetY, ally.x - g.targetX) : 0;
+            escapeVx += Math.cos(awayA);
+            escapeVy += Math.sin(awayA);
+          }
+        }
+        const escLen = Math.hypot(escapeVx, escapeVy);
+        if (escLen > 0.01) {
+          // Bias slightly east if fire front is close behind
+          let dx = escapeVx / escLen;
+          let dy = escapeVy / escLen;
+          if (fireCfg && ally.x < this.fireFrontX + 90 && dx < 0) {
+            dx = 0.35;
+            const n = Math.hypot(dx, dy) || 1;
+            dx /= n;
+            dy /= n;
+          }
+          ally.cachedDodgeDir = { x: dx, y: dy };
+        } else {
+          ally.cachedDodgeDir = null;
+        }
+
+        // 2) Smart trailing position behind player's aim line so ally never blocks muzzle!
+        if (playerInExt) {
+          ally.cachedFollowPos = {
+            x: extZone.x + extZone.w * 0.56,
+            y: clamp(this.player.y + (this.player.y > 400 ? -42 : 42), extZone.y + 30, extZone.y + extZone.h - 30),
+          };
+        } else {
+          const backAngle = this.player.angle + Math.PI;
+          const sideAngle = backAngle + (this.player.y > 400 ? -Math.PI * 0.45 : Math.PI * 0.45);
+          let fx = this.player.x + Math.cos(backAngle) * 52 + Math.cos(sideAngle) * 24;
+          let fy = this.player.y + Math.sin(backAngle) * 52 + Math.sin(sideAngle) * 24;
+          if (fireCfg && fx < this.fireFrontX + 48) {
+            fx = Math.max(this.fireFrontX + 54, this.player.x - 10);
+          }
+          ally.cachedFollowPos = {
+            x: clamp(fx, 32, this.worldWidth - 32),
+            y: clamp(fy, 32, this.worldHeight - 32),
+          };
         }
       }
 
-      const shouldMove = dodgeAngle !== null || distToTarget > (playerInExt ? 16 : 44);
+      // 3) Cover Fire Support: when player is reloading OR pressed by close/bayonet enemies, ally shoots to cover!
+      const playerNeedsCover =
+        this.player.reloadTimer > 0 ||
+        (nearestEnemyToPlayer !== null &&
+          (nearestEnemyToPlayerDist <= 165 || nearestEnemyToPlayer.kind === 'bayonet'));
+      if (!ally.kneeling && ally.coverFireCooldown <= 0 && (playerNeedsCover || nearestEnemyDist <= 185)) {
+        let bestTarget: Enemy | null = null;
+        let bestScore = Infinity;
+        for (const e of this.enemies) {
+          if (!e.alive) continue;
+          const dAlly = dist(ally.x, ally.y, e.x, e.y);
+          if (dAlly > 295) continue;
+          if (!hasLineOfSight(ally.x, ally.y, e.x, e.y, visionBlockers)) continue;
+          const dPl = dist(this.player.x, this.player.y, e.x, e.y);
+          // Strongly prioritize bayonet troopers or enemies right next to the player
+          const priorityBonus = e.kind === 'bayonet' || e.reloadRushTimer > 0 ? -95 : 0;
+          const score = dPl + dAlly * 0.35 + priorityBonus;
+          if (score < bestScore) {
+            bestScore = score;
+            bestTarget = e;
+          }
+        }
+        if (bestTarget) {
+          const aimA = Math.atan2(bestTarget.y - ally.y, bestTarget.x - ally.x);
+          ally.angle = aimA;
+          ally.muzzleFlash = 0.1;
+          ally.coverFireCooldown = this.player.reloadTimer > 0 ? 0.78 : 1.18;
+          const spread = (Math.random() - 0.5) * 0.08;
+          const sx = ally.x + Math.cos(aimA) * 14;
+          const sy = ally.y + Math.sin(aimA) * 14;
+          this.bullets.push({
+            id: this.nextBulletId++,
+            x: sx,
+            y: sy,
+            prevX: ally.x,
+            prevY: ally.y,
+            originX: sx,
+            originY: sy,
+            vx: Math.cos(aimA + spread) * 620,
+            vy: Math.sin(aimA + spread) * 620,
+            fromPlayer: true,
+            weaponKind: 'pistol',
+            damage: 1,
+            life: 0.72,
+          });
+          soundEngine.playEnemyShot(false);
+          if (ally.coverShoutCooldown <= 0) {
+            ally.coverShoutCooldown = 4.6;
+            const shout =
+              this.player.reloadTimer > 0
+                ? '你换弹，我来掩护！'
+                : bestTarget.kind === 'bayonet' || bestTarget.reloadRushTimer > 0
+                  ? '小心刺刀，我掩护你！'
+                  : '掩护射击！';
+            this.spawnFloatingText(ally.x, ally.y - 26, shout, '#7dd3fc');
+          }
+        }
+      }
+
+      const targetX = ally.cachedFollowPos
+        ? ally.cachedFollowPos.x
+        : playerInExt
+          ? extZone.x + extZone.w * 0.48
+          : this.player.x;
+      const targetY = ally.cachedFollowPos
+        ? ally.cachedFollowPos.y
+        : playerInExt
+          ? extZone.y + extZone.h * 0.5
+          : this.player.y;
+      const distToTarget = dist(ally.x, ally.y, targetX, targetY);
+
+      const dodgeAngle = ally.cachedDodgeDir
+        ? Math.atan2(ally.cachedDodgeDir.y, ally.cachedDodgeDir.x)
+        : null;
+
+      const shouldMove =
+        !ally.kneeling && (dodgeAngle !== null || distToTarget > (playerInExt ? 16 : 26));
       if (shouldMove) {
         let moveAngle =
           dodgeAngle !== null ? dodgeAngle : Math.atan2(targetY - ally.y, targetX - ally.x);
@@ -1476,10 +2181,13 @@ export class GameEngine {
         }
 
         const inWater = this.waterZones.some((wz) => pointInRect(ally.x, ally.y, wz));
-        const boostMult = ally.boostTimer > 0 ? 1.45 : ally.crouching ? 0.64 : 1.0;
+        const dodgeMult = dodgeAngle !== null ? 1.25 : 1.0;
+        const boostMult = ally.boostTimer > 0 ? 1.45 : ally.crouching ? 0.72 : 1.0;
         const waterMult = inWater ? 0.78 : 1.0;
-        const spd = ally.speed * boostMult * waterMult;
+        const spd = ally.speed * boostMult * waterMult * dodgeMult;
 
+        const prevX = ally.x;
+        const prevY = ally.y;
         const pos: Vec2 = {
           x: ally.x + Math.cos(moveAngle) * spd * dt,
           y: ally.y + Math.sin(moveAngle) * spd * dt,
@@ -1487,15 +2195,75 @@ export class GameEngine {
         for (const r of solidColliders) resolveCircleRect(pos, ally.radius, r);
         ally.x = clamp(pos.x, 20, this.worldWidth - 20);
         ally.y = clamp(pos.y, 20, this.worldHeight - 20);
-        ally.angle = lerpAngle(ally.angle, moveAngle, dt * 8);
+        if (ally.muzzleFlash <= 0) {
+          ally.angle = lerpAngle(ally.angle, moveAngle, dt * 8);
+        }
         ally.stepTimer += dt * (ally.boostTimer > 0 ? 11 : 7);
+
+        // Exhaustion fatigue: after advancing ~300px, wounded comrade kneels panting until pulled up with E!
+        if (!allyInExt && !this.riverHoldActive && ally.kneelCooldown <= 0 && ally.boostTimer <= 0) {
+          ally.exhaustDist += Math.hypot(ally.x - prevX, ally.y - prevY);
+          if (ally.exhaustDist >= 300) {
+            ally.kneeling = true;
+            ally.exhaustDist = 0;
+            this.spawnFloatingText(
+              ally.x,
+              ally.y - 30,
+              `${ally.name}体力不支半跪！按 E 拉起领补给`,
+              '#fde047'
+            );
+            this.pushHud(true);
+          }
+        }
       } else {
         const lookA = Math.atan2(this.player.y - ally.y, this.player.x - ally.x);
         ally.angle = lerpAngle(ally.angle, lookA, dt * 5);
       }
     }
 
-    // 2. Enemy Mortar Barrage (1~2 warning circles every ~8s behind/near advancing corridor)
+    // 1b. Active 15-second Riverbank Hold countdown + heavier counterattack waves!
+    if (this.riverHoldActive) {
+      this.riverHoldCountdown = Math.max(0, this.riverHoldCountdown - dt);
+      const ceilSec = Math.ceil(this.riverHoldCountdown);
+      if (ceilSec <= 5 && ceilSec > 0 && ceilSec < this.lastRiverHoldBeepSec) {
+        this.lastRiverHoldBeepSec = ceilSec;
+        soundEngine.playBombBeep(true);
+      }
+      this.riverHoldWaveTimer -= dt;
+      if (this.riverHoldWaveTimer <= 0 && this.riverHoldCountdown > 1.2) {
+        this.riverHoldWaveTimer = 3.5;
+        const alive = this.getAliveEnemyCount();
+        const cap = 14;
+        const toSpawn = Math.min(3, cap - alive);
+        const spawnX = clamp(Math.max(this.fireFrontX + 54, 960), 920, 1135);
+        const classes: EnemyKind[] = ['bayonet', 'infantry', 'grenadier', 'gunner'];
+        for (let k = 0; k < toSpawn; k++) {
+          const kind = classes[(this.nextReinforcementId + k) % classes.length];
+          const sy = clamp(180 + k * 215 + (Math.random() - 0.5) * 90, 90, this.worldHeight - 90);
+          const enemy = buildEnemyUnit(
+            `river_hold_${this.nextReinforcementId++}`,
+            kind,
+            [{ x: spawnX, y: sy }],
+            'alert',
+            0,
+            { x: this.player.x, y: this.player.y }
+          );
+          enemy.fireCooldown = 0.5 + Math.random() * 0.4;
+          this.enemies.push(enemy);
+        }
+        if (toSpawn > 0) {
+          soundEngine.playReinforcementWarning();
+          this.spawnFloatingText(
+            this.player.x - 120,
+            130,
+            '日军反扑波次逼近河岸！守住！',
+            '#f87171'
+          );
+        }
+      }
+    }
+
+    // 2. Enemy Mortar Barrage (normal ~8s corridor barrage; faster ~3.4s barrage during 15s River Hold!)
     const mortarInterval = this.currentLevel.mortarInterval ?? 0;
     if (mortarInterval > 0) {
       for (let i = this.mortarStrikes.length - 1; i >= 0; i--) {
@@ -1508,23 +2276,33 @@ export class GameEngine {
         }
       }
 
-      // Keep shelling while breaking through left/mid corridor; cease once inside safe riverbank
-      if (this.player.x < 1290) {
+      if (this.player.x < 1290 || this.riverHoldActive) {
         this.mortarSpawnTimer -= dt;
         if (this.mortarSpawnTimer <= 0) {
-          this.mortarSpawnTimer = mortarInterval * (0.9 + Math.random() * 0.22);
-          const count = this.player.x > 460 && Math.random() < 0.65 ? 2 : 1;
+          const effInterval = this.riverHoldActive ? 3.5 : mortarInterval;
+          this.mortarSpawnTimer = effInterval * (0.9 + Math.random() * 0.2);
+          const count = this.riverHoldActive
+            ? 2
+            : this.player.x > 460 && Math.random() < 0.65
+              ? 2
+              : 1;
           const placed: Vec2[] = [];
           for (let k = 0; k < count; k++) {
-            let mx = clamp(
-              this.player.x - 175 + Math.random() * 210,
-              115,
-              Math.min(1255, this.worldWidth - 220)
+            let mx = this.riverHoldActive
+              ? clamp(1210 + Math.random() * 205, 1185, this.worldWidth - 68)
+              : clamp(
+                  this.player.x - 175 + Math.random() * 210,
+                  115,
+                  Math.min(1255, this.worldWidth - 220)
+                );
+            let my = clamp(
+              this.player.y + (Math.random() - 0.5) * 260,
+              105,
+              this.worldHeight - 105
             );
-            let my = clamp(this.player.y + (Math.random() - 0.5) * 260, 105, this.worldHeight - 105);
             // Avoid overlapping another shell or spawning dead-center on wounded ally
-            if (ally && dist(mx, my, ally.x, ally.y) < 46) {
-              mx = clamp(mx - 65, 115, 1255);
+            if (ally && dist(mx, my, ally.x, ally.y) < 50) {
+              mx = clamp(mx - 68, 115, this.worldWidth - 68);
             }
             if (placed.some((pt) => dist(pt.x, pt.y, mx, my) < 120)) {
               my = clamp(my + (my < 400 ? 145 : -145), 105, this.worldHeight - 105);
@@ -1594,10 +2372,21 @@ export class GameEngine {
     this.addShake(6.5);
     soundEngine.playAllyHit();
     this.spawnImpactSparks(ally.x, ally.y, '#ef4444', 10);
+
+    // Taking a hit can drop wounded comrade to one knee (requires E pull-up -> grants supply!)
+    if (ally.hp > 0 && !ally.kneeling && ally.kneelCooldown <= 0 && !this.riverHoldActive) {
+      ally.kneeling = true;
+      ally.exhaustDist = 0;
+    }
+
     this.spawnFloatingText(
       ally.x,
       ally.y - 26,
-      ally.hp > 0 ? `${ally.name}负伤！(血量 ${ally.hp}/${ally.maxHp})` : `${ally.name}倒下了！`,
+      ally.hp > 0
+        ? ally.kneeling
+          ? `${ally.name}中弹半跪！按 E 拉起领补给`
+          : `${ally.name}负伤！(血量 ${ally.hp}/${ally.maxHp})`
+        : `${ally.name}倒下了！`,
       '#f87171'
     );
 
@@ -1641,11 +2430,13 @@ export class GameEngine {
           : wave === 2
             ? 9
             : 11
-        : rCfg.maxAliveEnemies;
+        : this.isEndlessLevel()
+          ? Math.min(20, 8 + this.endlessWave * 2)
+          : rCfg.maxAliveEnemies;
 
       if (alive >= effectiveMaxAlive || rCfg.gates.length === 0) {
         // Respect active enemy cap — recheck shortly once player creates an opening
-        this.reinforcementTimer = this.isDefenseLevel() ? 1.8 : 2.6;
+        this.reinforcementTimer = this.isDefenseLevel() || this.isEndlessLevel() ? 1.6 : 2.6;
         return;
       }
 
@@ -1665,7 +2456,9 @@ export class GameEngine {
         ? wave === 1
           ? 2
           : 2 + Math.floor(Math.random() * 2) // 2~3 soldiers in Wave 2 & 3
-        : 1 + Math.floor(Math.random() * 3); // 1~3 soldiers
+        : this.isEndlessLevel()
+          ? Math.min(5, 2 + Math.floor(this.endlessWave / 2))
+          : 1 + Math.floor(Math.random() * 3); // 1~3 soldiers
       const count = Math.min(desiredCount, effectiveMaxAlive - alive);
 
       this.pendingReinforcement = {
@@ -1695,13 +2488,16 @@ export class GameEngine {
         : wave === 2
           ? 9
           : 11
-      : rCfg.maxAliveEnemies;
+      : this.isEndlessLevel()
+        ? Math.min(20, 8 + this.endlessWave * 2)
+        : rCfg.maxAliveEnemies;
     const spawnCount = Math.min(pending.count, effectiveMaxAlive - alive);
     if (spawnCount <= 0) return;
 
     const aliveOfficers = this.enemies.filter((e) => e.alive && e.kind === 'officer' && !e.isCourier).length;
     const aliveGrenadiers = this.enemies.filter((e) => e.alive && e.kind === 'grenadier').length;
     const aliveGunners = this.enemies.filter((e) => e.alive && e.kind === 'gunner').length;
+    const aliveSappers = this.enemies.filter((e) => e.alive && e.kind === 'sapper').length;
 
     const breachTargetX = (this.currentLevel.defenseLineX ?? 136) - 44;
     const rallyPoint: Vec2 = this.isDefenseLevel()
@@ -1710,13 +2506,13 @@ export class GameEngine {
         ? { x: this.lastExplosionPos.x, y: this.lastExplosionPos.y }
         : { x: this.player.x, y: this.player.y };
 
-    // Wave-scaled class composition for Level 5 Roadblock Defense (Wave 3 adds heavier grenadier pressure!)
+    // Wave-scaled class composition for Level 5 Roadblock Defense
     const ratios = this.isDefenseLevel()
       ? wave === 1
-        ? { officer: 0, grenadier: 0.35, gunner: 0, maxOfficers: 0, maxGrenadiers: 2, maxGunners: 0 }
+        ? { officer: 0, grenadier: 0.25, gunner: 0, maxOfficers: 0, maxGrenadiers: 2, maxGunners: 0 }
         : wave === 2
-          ? { officer: 0, grenadier: 0.3, gunner: 0.34, maxOfficers: 0, maxGrenadiers: 3, maxGunners: 2 }
-          : { officer: 0.16, grenadier: 0.44, gunner: 0.22, maxOfficers: 2, maxGrenadiers: 4, maxGunners: 3 }
+          ? { officer: 0, grenadier: 0.24, gunner: 0.24, maxOfficers: 0, maxGrenadiers: 3, maxGunners: 2 }
+          : { officer: 0.14, grenadier: 0.34, gunner: 0.2, maxOfficers: 2, maxGrenadiers: 4, maxGunners: 3 }
       : rCfg.ratios;
 
     const { officer, grenadier, gunner, maxOfficers, maxGrenadiers, maxGunners } = ratios;
@@ -1725,12 +2521,55 @@ export class GameEngine {
       // Pick varied enemy class according to level/wave ratio config
       let kind: EnemyKind = 'infantry';
       const roll = Math.random();
-      if (i === 0 && roll < officer && aliveOfficers < maxOfficers) {
-        kind = 'officer';
-      } else if (roll < officer + grenadier && aliveGrenadiers < maxGrenadiers) {
-        kind = 'grenadier';
-      } else if (roll < officer + grenadier + gunner && aliveGunners < maxGunners) {
-        kind = 'gunner';
+      if (this.isEndlessLevel()) {
+        const ew = this.endlessWave;
+        if (ew === 1) {
+          kind = roll < 0.45 ? 'bayonet' : 'infantry';
+        } else if (ew === 2) {
+          kind = roll < 0.32 ? 'gunner' : roll < 0.68 ? 'bayonet' : 'infantry';
+        } else if (ew === 3) {
+          kind =
+            roll < 0.2 && aliveOfficers < 3
+              ? 'officer'
+              : roll < 0.46
+                ? 'gunner'
+                : roll < 0.76
+                  ? 'bayonet'
+                  : 'infantry';
+        } else {
+          kind =
+            roll < 0.16 && aliveOfficers < 3
+              ? 'officer'
+              : roll < 0.38
+                ? 'grenadier'
+                : roll < 0.6
+                  ? 'gunner'
+                  : roll < 0.84
+                    ? 'bayonet'
+                    : 'infantry';
+        }
+      } else if (this.isDefenseLevel()) {
+        if (this.defenseBridge && this.defenseBridge.hp > 0 && roll < 0.24 && aliveSappers < 2) {
+          kind = 'sapper';
+        } else if (roll < 0.42) {
+          kind = 'bayonet';
+        } else if (i === 0 && roll < 0.42 + officer && aliveOfficers < maxOfficers) {
+          kind = 'officer';
+        } else if (roll < 0.42 + officer + grenadier && aliveGrenadiers < maxGrenadiers) {
+          kind = 'grenadier';
+        } else if (roll < 0.42 + officer + grenadier + gunner && aliveGunners < maxGunners) {
+          kind = 'gunner';
+        }
+      } else {
+        if (i === 0 && roll < officer && aliveOfficers < maxOfficers) {
+          kind = 'officer';
+        } else if (roll < officer + grenadier && aliveGrenadiers < maxGrenadiers) {
+          kind = 'grenadier';
+        } else if (roll < officer + grenadier + gunner && aliveGunners < maxGunners) {
+          kind = 'gunner';
+        } else if (this.currentLevel.id >= 3 && roll > 0.78) {
+          kind = 'bayonet';
+        }
       }
 
       const offset = (i - (spawnCount - 1) / 2) * 34;
@@ -1820,7 +2659,7 @@ export class GameEngine {
   }
 
 
-  private updatePlayer(dt: number, solidColliders: Rect[], _visionBlockers: Rect[]): void {
+  private updatePlayer(dt: number, solidColliders: Rect[], visionBlockers: Rect[]): void {
     const p = this.player;
 
     if (p.fireCooldown > 0) p.fireCooldown = Math.max(0, p.fireCooldown - dt);
@@ -1839,6 +2678,11 @@ export class GameEngine {
     }
     if (p.meleeFlash > 0) p.meleeFlash = Math.max(0, p.meleeFlash - dt);
     if (p.waterNoiseTimer > 0) p.waterNoiseTimer = Math.max(0, p.waterNoiseTimer - dt);
+    if (p.rollRecoverTimer > 0) p.rollRecoverTimer = Math.max(0, p.rollRecoverTimer - dt);
+    if (this.runSoundTimer > 0) this.runSoundTimer = Math.max(0, this.runSoundTimer - dt);
+    if (this.input.touchManualAimTimer > 0 && !this.input.touchManualAimActive) {
+      this.input.touchManualAimTimer = Math.max(0, this.input.touchManualAimTimer - dt);
+    }
 
     // Active magazine reload progression
     if (p.reloadTimer > 0) {
@@ -1864,21 +2708,109 @@ export class GameEngine {
       }
     }
 
-    // Aim toward cursor
-    p.angle = Math.atan2(this.input.mouseY - p.y, this.input.mouseX - p.x);
-
-    // Movement vector
+    // Movement vector: desktop WASD or mobile 360° analog virtual joystick
     let mx = (this.input.right ? 1 : 0) - (this.input.left ? 1 : 0);
     let my = (this.input.down ? 1 : 0) - (this.input.up ? 1 : 0);
-    const mLen = Math.hypot(mx, my);
+    let mLen = Math.hypot(mx, my);
+    let analogSpeedMult = 1.0;
     if (mLen > 0) {
       mx /= mLen;
       my /= mLen;
+    } else if (this.input.joyMagnitude > 0.08) {
+      const jLen = Math.hypot(this.input.joyX, this.input.joyY);
+      if (jLen > 0.001) {
+        mx = this.input.joyX / jLen;
+        my = this.input.joyY / jLen;
+        mLen = 1;
+        // Pushing joystick all the way to the rim gives a crisp slight boost (1.06x)
+        analogSpeedMult =
+          this.input.joyMagnitude >= 0.9 ? 1.06 : clamp(0.45 + this.input.joyMagnitude * 0.62, 0.45, 1.0);
+      }
+    }
+
+    // Aim logic: desktop cursor vs mobile touch (manual right-screen drag OR joystick + subtle forward-cone aim assist)
+    if (
+      this.input.touchActive &&
+      !this.input.touchManualAimActive &&
+      this.input.touchManualAimTimer <= 0
+    ) {
+      const baseAngle = mLen > 0 ? Math.atan2(my, mx) : p.angle;
+      const combatModeNow =
+        this.currentLevel.combatMode ??
+        (this.currentLevel.allowShooting === false ? 'recon_only' : 'firearm');
+
+      let assistedTarget: { x: number; y: number; dist: number; angle: number } | null = null;
+      if (combatModeNow !== 'recon_only') {
+        const maxRange = combatModeNow === 'stealth_blade' ? 150 : 380;
+        const coneHalfAngle = 0.96; // ~55° forward cone
+        const closeConeHalfAngle = 1.85; // ~106° close emergency cone
+        let bestScore = Infinity;
+
+        for (const e of this.enemies) {
+          if (!e.alive) continue;
+          const d = dist(p.x, p.y, e.x, e.y);
+          if (d > maxRange || d < 4) continue;
+          const ang = Math.atan2(e.y - p.y, e.x - p.x);
+          const diff = Math.abs(angleDiff(baseAngle, ang));
+          const allowedCone = d <= 175 ? closeConeHalfAngle : coneHalfAngle;
+          if (diff > allowedCone) continue;
+          if (!hasLineOfSight(p.x, p.y, e.x, e.y, visionBlockers)) continue;
+          const score = d + diff * 135;
+          if (score < bestScore) {
+            bestScore = score;
+            assistedTarget = { x: e.x, y: e.y, dist: d, angle: ang };
+          }
+        }
+
+        if (this.armoredTruck && this.armoredTruck.alive && combatModeNow === 'firearm') {
+          const td = dist(p.x, p.y, this.armoredTruck.x, this.armoredTruck.y);
+          if (td <= maxRange) {
+            const ang = Math.atan2(this.armoredTruck.y - p.y, this.armoredTruck.x - p.x);
+            const diff = Math.abs(angleDiff(baseAngle, ang));
+            if (diff <= coneHalfAngle) {
+              const score = td + diff * 120;
+              if (score < bestScore) {
+                bestScore = score;
+                assistedTarget = {
+                  x: this.armoredTruck.x,
+                  y: this.armoredTruck.y,
+                  dist: td,
+                  angle: ang,
+                };
+              }
+            }
+          }
+        }
+      }
+
+      if (assistedTarget) {
+        if (this.input.mouseDown || this.input.grenadeJustPressed) {
+          p.angle = assistedTarget.angle;
+        } else {
+          const turn = angleDiff(p.angle, assistedTarget.angle);
+          p.angle += turn * Math.min(1, dt * 14);
+        }
+        this.input.mouseX = assistedTarget.x;
+        this.input.mouseY = assistedTarget.y;
+      } else {
+        if (mLen > 0) {
+          const turn = angleDiff(p.angle, baseAngle);
+          p.angle += turn * Math.min(1, dt * 16);
+        }
+        const aimLead = 190;
+        this.input.mouseX = clamp(p.x + Math.cos(p.angle) * aimLead, 10, this.worldWidth - 10);
+        this.input.mouseY = clamp(p.y + Math.sin(p.angle) * aimLead, 10, this.worldHeight - 10);
+      }
+      this.input.mouseScreenX = this.input.mouseX - this.cameraX;
+      this.input.mouseScreenY = this.input.mouseY;
+    } else {
+      // Desktop cursor or active mobile right-screen manual drag
+      p.angle = Math.atan2(this.input.mouseY - p.y, this.input.mouseX - p.x);
     }
 
     const currentlyInWater = this.waterZones.some((wz) => pointInRect(p.x, p.y, wz));
 
-    // Trigger tactical roll on Shift
+    // Trigger tactical roll on Shift / Space / Mobile Roll button
     if (this.input.shiftJustPressed && !p.rolling && p.rollCooldown <= 0) {
       p.rolling = true;
       p.rollTimer = ROLL_DURATION;
@@ -1896,23 +2828,15 @@ export class GameEngine {
         p.waterNoiseTimer = 1.65;
         this.spawnWaterSplash(p.x, p.y, true);
         this.spawnFloatingText(p.x, p.y - 26, '浅滩翻滚水花太大！上岸再翻滚', '#bae6fd');
-        for (const e of this.enemies) {
-          if (e.alive && e.state === 'patrol' && dist(p.x, p.y, e.x, e.y) <= WATER_SPLASH_HEAR_RANGE) {
-            e.lookAtTarget = { x: p.x, y: p.y };
-            e.lookAtTimer = 2.6;
-            e.suspicion = Math.max(e.suspicion, 0.36);
-            if (!e.suspicionSoundPlayed) {
-              e.suspicionSoundPlayed = true;
-              soundEngine.playSuspicionCue();
-            }
-          }
-        }
+        this.notifySoundInvestigation(p.x, p.y, WATER_SPLASH_HEAR_RANGE, 0.36);
       } else {
         soundEngine.playRoll();
         this.spawnDustPuff(p.x, p.y, 7, '#94a3b8');
       }
     }
 
+    const prevPx = p.x;
+    const prevPy = p.y;
     if (p.rolling) {
       p.rollTimer -= dt;
       const rollSpeed = currentlyInWater ? 315 : 415;
@@ -1924,6 +2848,7 @@ export class GameEngine {
       }
       if (p.rollTimer <= 0) {
         p.rolling = false;
+        p.rollRecoverTimer = 0.65; // Brief post-roll opening detectable by bayonet troopers
         if (currentlyInWater) {
           this.spawnWaterSplash(p.x, p.y, false);
         } else {
@@ -1932,7 +2857,7 @@ export class GameEngine {
       }
     } else if (mLen > 0) {
       // Slower while planting/marking, slightly slower (~0.78x) while reloading, 65% speed while wading in river!
-      let moveScale = p.plantingAircraftId || p.markingReconId ? 0.35 : 1.0;
+      let moveScale = (p.plantingAircraftId || p.markingReconId ? 0.35 : 1.0) * analogSpeedMult;
       if (p.reloadTimer > 0) {
         moveScale *= 0.78;
       }
@@ -1942,7 +2867,15 @@ export class GameEngine {
       p.x += mx * p.speed * moveScale * dt;
       p.y += my * p.speed * moveScale * dt;
       p.stepTimer += dt * (currentlyInWater ? 6.5 : 10);
+
+      // Throttled running footstep sound (outside sorghum & water): patrolling guards nearby walk over to check
+      if (!p.inSorghum && !currentlyInWater && moveScale >= 0.9 && this.runSoundTimer <= 0) {
+        this.runSoundTimer = 0.36;
+        this.notifySoundInvestigation(p.x, p.y, 126, 0.14);
+      }
     }
+    p.vx = dt > 0.0001 ? (p.x - prevPx) / dt : 0;
+    p.vy = dt > 0.0001 ? (p.y - prevPy) / dt : 0;
 
     // Resolve collisions against world bounds, solid obstacles, aircraft, and intact barrels
     p.x = clamp(p.x, 18, this.worldWidth - 18);
@@ -2126,6 +3059,25 @@ export class GameEngine {
     });
     soundEngine.playGrenadeThrow();
     this.spawnFloatingText(p.x, p.y - 24, `投掷手榴弹！(余 ${p.grenadesLeft})`, '#fde047');
+
+    // Nearby enemies react in panic and scatter outward from the incoming grenade!
+    let panickedCount = 0;
+    for (const e of this.enemies) {
+      if (!e.alive || e.kind === 'sapper' || e.kind === 'gunner') continue;
+      const dg = dist(e.x, e.y, targetX, targetY);
+      if (dg <= 152) {
+        const awayA = dg > 2 ? Math.atan2(e.y - targetY, e.x - targetX) : Math.random() * Math.PI * 2;
+        e.panicDodgeTimer = 0.85;
+        e.panicDodgeDir = { x: Math.cos(awayA), y: Math.sin(awayA) };
+        e.alertPopTimer = Math.max(e.alertPopTimer, 0.9);
+        e.aimTimer = 0;
+        if (panickedCount === 0) {
+          this.spawnFloatingText(e.x, e.y - 26, '！手榴弹，快散开！', '#fde047');
+        }
+        panickedCount++;
+      }
+    }
+
     this.pushHud(true);
   }
 
@@ -2279,7 +3231,36 @@ export class GameEngine {
     }
   }
 
-  private emitAcousticAlert(x: number, y: number, radius: number, alertNearestPatrol: boolean, reasonText?: string): void {
+  private notifySoundInvestigation(
+    x: number,
+    y: number,
+    radius: number,
+    suspicionFloor = 0.22
+  ): void {
+    for (const e of this.enemies) {
+      if (!e.alive || e.state !== 'patrol') continue;
+      const d = dist(e.x, e.y, x, y);
+      if (d <= radius) {
+        e.investigatePos = { x, y };
+        e.investigateScanTimer = 0;
+        e.lookAtTarget = { x, y };
+        e.lookAtTimer = Math.max(e.lookAtTimer, 2.2);
+        e.suspicion = Math.max(e.suspicion, suspicionFloor);
+        if (!e.suspicionSoundPlayed && suspicionFloor >= 0.25) {
+          e.suspicionSoundPlayed = true;
+          soundEngine.playSuspicionCue();
+        }
+      }
+    }
+  }
+
+  private emitAcousticAlert(
+    x: number,
+    y: number,
+    radius: number,
+    alertNearestPatrol: boolean,
+    reasonText?: string
+  ): void {
     // Expanding crimson sound wave rings around the noise source
     this.waves.push({
       x,
@@ -2311,8 +3292,10 @@ export class GameEngine {
       if (d <= radius) {
         e.vigilantTimer = Math.max(e.vigilantTimer, 4.5);
         if (e.state === 'patrol') {
+          e.investigatePos = { x, y };
+          e.investigateScanTimer = 0;
           e.lookAtTarget = { x, y };
-          e.lookAtTimer = Math.max(e.lookAtTimer, 4.0);
+          e.lookAtTimer = Math.max(e.lookAtTimer, 3.5);
           e.suspicion = Math.max(e.suspicion, 0.48);
           if (!e.suspicionSoundPlayed) {
             e.suspicionSoundPlayed = true;
@@ -2496,24 +3479,74 @@ export class GameEngine {
       return;
     }
 
-    // 2bb. Level 6 Wounded Ally Assist ("扶他一把" — temporary speed boost at slight stamina cost)
+    // 2bb. Level 6 Wounded Ally Pull-up (when kneeling -> grants comrade supply!) or Speed Assist ("扶他一把")
     const ally = this.woundedAlly;
     this.allyAssistCandidate = Boolean(
       ally &&
         ally.hp > 0 &&
-        ally.boostCooldown <= 0 &&
+        (ally.kneeling || ally.boostCooldown <= 0) &&
         dist(p.x, p.y, ally.x, ally.y) <= ALLY_ASSIST_RANGE
     );
     if (this.input.eJustPressed && this.allyAssistCandidate && ally && !p.rolling) {
-      ally.boostTimer = 4.0;
+      const wasKneeling = ally.kneeling;
+      ally.kneeling = false;
+      ally.exhaustDist = 0;
+      ally.boostTimer = wasKneeling ? 4.4 : 4.0;
       ally.boostCooldown = 5.5;
       ally.crouching = false;
-      p.rollCooldown = Math.max(p.rollCooldown, ROLL_COOLDOWN * 0.65);
       soundEngine.playAllyAssist();
-      this.spawnImpactSparks(ally.x, ally.y, '#4ade80', 10);
-      this.spawnFloatingText(ally.x, ally.y - 26, '扶稳跟紧！移速提升', '#4ade80');
+      this.spawnImpactSparks(ally.x, ally.y, '#4ade80', 12);
+      if (wasKneeling) {
+        ally.kneelCooldown = 8.5;
+        if (p.grenadesLeft < p.maxGrenades) {
+          p.grenadesLeft = Math.min(p.maxGrenades, p.grenadesLeft + 1);
+          this.spawnFloatingText(
+            ally.x,
+            ally.y - 28,
+            `拉起${ally.name}！战友递来手榴弹 +1`,
+            '#fde047'
+          );
+        } else {
+          const added = Math.min(p.maxAmmoReserve - p.ammoReserve, p.magSize);
+          p.ammoReserve = Math.min(p.maxAmmoReserve, p.ammoReserve + p.magSize);
+          this.spawnFloatingText(
+            ally.x,
+            ally.y - 28,
+            added > 0
+              ? `拉起${ally.name}！战友递来步枪弹药 +${added}`
+              : `拉起${ally.name}！振作精神加速突围`,
+            '#4ade80'
+          );
+        }
+      } else {
+        p.rollCooldown = Math.max(p.rollCooldown, ROLL_COOLDOWN * 0.65);
+        this.spawnFloatingText(ally.x, ally.y - 26, '扶稳跟紧！移速提升', '#4ade80');
+      }
       this.pushHud(true);
       return;
+    }
+
+    // 2bbb. Level 5 Armored Truck Side/Rear Flank Satchel Bomb (press E near flank with grenade!)
+    const truck = this.armoredTruck;
+    if (truck && truck.alive && p.grenadesLeft > 0) {
+      const truckRect: Rect = {
+        x: truck.x - truck.w / 2,
+        y: truck.y - truck.h / 2,
+        w: truck.w,
+        h: truck.h,
+      };
+      const nearFlank = distPointToRect(p.x, p.y, truckRect) <= 44 && p.x >= truck.x - 18;
+      this.truckBombCandidate = nearFlank;
+      if (this.input.eJustPressed && nearFlank && !p.rolling) {
+        p.grenadesLeft = Math.max(0, p.grenadesLeft - 1);
+        this.createExplosionVisuals(truck.x + 12, truck.y, 72, true);
+        soundEngine.playExplosion(true);
+        this.damageArmoredTruck(58, '侧翼贴炸装甲卡车！');
+        this.pushHud(true);
+        return;
+      }
+    } else {
+      this.truckBombCandidate = false;
     }
 
     // 2c. River-Crossing Landing Signal Release (press E inside unlocked landing zone -> flashes green light twice!)
@@ -2958,7 +3991,11 @@ export class GameEngine {
     if (enemy.isCourier) {
       this.dropCourierTelegram(enemy);
     } else if (enemy.kind === 'officer') {
-      this.dropOfficerClue(enemy);
+      if (this.isEndlessLevel()) {
+        this.dropEndlessOfficerSupplies(enemy);
+      } else {
+        this.dropOfficerClue(enemy);
+      }
     } else {
       this.maybeDropEnemyLoot(enemy);
     }
@@ -2975,10 +4012,55 @@ export class GameEngine {
     this.pushHud(true);
   }
 
+  private dropEndlessOfficerSupplies(enemy: Enemy): void {
+    // Level 7 Endless Mode: killing an officer drops rich battlefield supplies!
+    const lx1 = clamp(enemy.x - 10, 28, this.worldWidth - 28);
+    const ly1 = clamp(enemy.y, 28, this.worldHeight - 28);
+    this.lootItems.push({
+      id: `loot_${this.nextLootId++}`,
+      kind: 'ammo',
+      x: lx1,
+      y: ly1,
+      collected: false,
+      spawnTime: this.time,
+    });
+    if (this.player.grenadesLeft < this.player.maxGrenades) {
+      this.player.grenadesLeft = Math.min(this.player.maxGrenades, this.player.grenadesLeft + 1);
+    }
+    const dropMedkit = this.player.hp < this.player.maxHp ? Math.random() < 0.65 : Math.random() < 0.25;
+    if (dropMedkit) {
+      const lx2 = clamp(enemy.x + 16, 28, this.worldWidth - 28);
+      const ly2 = clamp(enemy.y + 8, 28, this.worldHeight - 28);
+      this.lootItems.push({
+        id: `loot_${this.nextLootId++}`,
+        kind: 'medkit',
+        x: lx2,
+        y: ly2,
+        collected: false,
+        spawnTime: this.time,
+      });
+    }
+    this.spawnImpactSparks(enemy.x, enemy.y, '#fde047', 12);
+    this.spawnFloatingText(
+      enemy.x,
+      enemy.y - 30,
+      dropMedkit ? '击毙军官！掉落弹药+医疗包 (手榴弹+1)' : '击毙军官！掉落弹药补给 (手榴弹+1)',
+      '#fde047'
+    );
+  }
+
   private maybeDropEnemyLoot(enemy: Enemy): void {
-    // Tightened recovery: infantry & grenadiers mainly drop scarce ammo crates, with rare medkit drops
-    if (enemy.kind !== 'infantry' && enemy.kind !== 'grenadier') return;
-    if (Math.random() >= 0.28) return;
+    // Tightened recovery: standard troops drop scarce ammo crates, with rare medkit drops
+    if (
+      enemy.kind !== 'infantry' &&
+      enemy.kind !== 'grenadier' &&
+      enemy.kind !== 'bayonet' &&
+      enemy.kind !== 'sapper'
+    ) {
+      return;
+    }
+    const dropThreshold = this.isEndlessLevel() ? 0.34 : 0.28;
+    if (Math.random() >= dropThreshold) return;
 
     const firearmEnabled =
       (this.currentLevel.combatMode ??
@@ -3168,6 +4250,57 @@ export class GameEngine {
     }
   }
 
+  // Throttled helper: find a nearby cover position behind sandbags/crates/aircraft opposite the player
+  private findNearbyCoverPoint(
+    enemy: Enemy,
+    threatX: number,
+    threatY: number,
+    solidColliders: Rect[],
+    visionBlockers: Rect[]
+  ): Vec2 | null {
+    let bestSpot: Vec2 | null = null;
+    let bestScore = Infinity;
+
+    for (const obs of this.obstacles) {
+      if (obs.destroyed || !obs.blocksBullets) continue;
+      const cx = obs.x + obs.w / 2;
+      const cy = obs.y + obs.h / 2;
+      const dToCover = dist(enemy.x, enemy.y, cx, cy);
+      if (dToCover > 190 || dToCover < 12) continue;
+
+      const awayAngle = Math.atan2(cy - threatY, cx - threatX);
+      const offsetDist = Math.max(obs.w, obs.h) * 0.5 + enemy.radius + 10;
+      const candX = clamp(cx + Math.cos(awayAngle) * offsetDist, 28, this.worldWidth - 28);
+      const candY = clamp(cy + Math.sin(awayAngle) * offsetDist, 28, this.worldHeight - 28);
+
+      // Must not sit inside another collider and should block direct sight from player
+      if (solidColliders.some((r) => pointInRect(candX, candY, r))) continue;
+      const blocksShot = !hasLineOfSight(candX, candY, threatX, threatY, visionBlockers);
+      const score = dist(enemy.x, enemy.y, candX, candY) + (blocksShot ? -60 : 40);
+      if (score < bestScore) {
+        bestScore = score;
+        bestSpot = { x: candX, y: candY };
+      }
+    }
+
+    // Also consider aircraft fuselages/wrecks as tactical cover!
+    for (const a of this.aircraft) {
+      const dToPlane = dist(enemy.x, enemy.y, a.x, a.y);
+      if (dToPlane > 210 || dToPlane < 24) continue;
+      const awayAngle = Math.atan2(a.y - threatY, a.x - threatX);
+      const candX = clamp(a.x + Math.cos(awayAngle) * 44, 28, this.worldWidth - 28);
+      const candY = clamp(a.y + Math.sin(awayAngle) * 44, 28, this.worldHeight - 28);
+      if (solidColliders.some((r) => pointInRect(candX, candY, r))) continue;
+      const score = dist(enemy.x, enemy.y, candX, candY) - 25;
+      if (score < bestScore) {
+        bestScore = score;
+        bestSpot = { x: candX, y: candY };
+      }
+    }
+
+    return bestSpot;
+  }
+
   private updateEnemies(dt: number, solidColliders: Rect[], visionBlockers: Rect[]): void {
     const p = this.player;
     const localChaseDur = this.currentLevel.localAlertChaseDuration;
@@ -3185,6 +4318,35 @@ export class GameEngine {
       if (e.grenadeCooldown > 0) e.grenadeCooldown = Math.max(0, e.grenadeCooldown - dt);
       if (e.slowTimer > 0) e.slowTimer = Math.max(0, e.slowTimer - dt);
       if (e.vigilantTimer > 0) e.vigilantTimer = Math.max(0, e.vigilantTimer - dt);
+      if (e.reloadRushTimer > 0) e.reloadRushTimer = Math.max(0, e.reloadRushTimer - dt);
+      if (e.sabotageCooldown > 0) e.sabotageCooldown = Math.max(0, e.sabotageCooldown - dt);
+      if (e.coverSearchCooldown > 0) e.coverSearchCooldown = Math.max(0, e.coverSearchCooldown - dt);
+      if (e.guardTimer > 0) {
+        e.guardTimer = Math.max(0, e.guardTimer - dt);
+        if (e.guardTimer === 0) e.guardingOfficerId = null;
+      }
+      if (e.panicDodgeTimer > 0) {
+        e.panicDodgeTimer = Math.max(0, e.panicDodgeTimer - dt);
+        if (e.panicDodgeTimer === 0) e.panicDodgeDir = null;
+      }
+      if (e.overheatTimer > 0) {
+        e.overheatTimer = Math.max(0, e.overheatTimer - dt);
+        // Subtle cooling steam puffs during Gunner reload/cooling window
+        if (Math.random() < dt * 8) {
+          this.particles.push({
+            x: e.x + Math.cos(e.angle) * 14,
+            y: e.y + Math.sin(e.angle) * 14,
+            vx: (Math.random() - 0.5) * 16,
+            vy: -18 - Math.random() * 14,
+            size: 2.5 + Math.random() * 2,
+            color: '#e2e8f0',
+            alpha: 0.72,
+            life: 0.34,
+            maxLife: 0.34,
+            drag: 0.94,
+          });
+        }
+      }
 
       // Destroyed wooden roadblock bridge crater slows advancing enemy troops for 3 seconds!
       if (this.roadblockBridge && this.roadblockBridge.destroyed) {
@@ -3227,7 +4389,7 @@ export class GameEngine {
         : e.visionRange;
       const effectiveFov = e.vigilantTimer > 0 ? e.visionFov * 1.45 : e.visionFov;
 
-      // Stealth vision cone check with overhead "?" -> "!" suspicion gauge (+28% faster fill!) & counter-kill window
+      // Stealth vision cone check with overhead "?" -> "!" suspicion gauge & 220px cooperative callout
       if (e.state === 'patrol' && (this.alertStatus === 'STEALTH' || isLocalChaseMode)) {
         const seesPlayer =
           dToP <= effectivePatrolVision &&
@@ -3247,8 +4409,7 @@ export class GameEngine {
           }
 
           const proximityFactor = 1 - clamp(dToP / Math.max(1, effectivePatrolVision), 0, 1);
-          // Suspicion fill speed raised by +28% across all chapters
-          const fillRate = 1.28 + proximityFactor * 1.45;
+          const fillRate = 1.6 + proximityFactor * 1.82;
           e.suspicion = Math.min(1, e.suspicion + dt * fillRate);
 
           if (!e.suspicionSoundPlayed && e.suspicion >= 0.04) {
@@ -3260,51 +4421,55 @@ export class GameEngine {
             e.suspicion = 1;
             e.state = 'alert';
             e.alertPopTimer = 1.25;
+            e.investigatePos = null;
+            e.investigateScanTimer = 0;
+            e.lastKnownPlayerPos = { x: p.x, y: p.y };
+            e.losLostTimer = 0;
             soundEngine.playEnemySpotAlert();
 
-            // Global companion backup: call 1 nearest patrol companion to converge on player's last spotted position!
-            let backupBuddy: Enemy | null = null;
-            let bestBuddyDist = 380;
-            for (const ally of this.enemies) {
-              if (ally === e || !ally.alive || ally.state !== 'patrol') continue;
-              const bd = dist(e.x, e.y, ally.x, ally.y);
-              if (bd <= bestBuddyDist) {
-                bestBuddyDist = bd;
-                backupBuddy = ally;
-              }
-            }
-            if (backupBuddy) {
+            // Cooperative Shout (传声筒机制): visual shout ring + chain-alert companions within 220px to flank!
+            this.waves.push({
+              x: e.x,
+              y: e.y,
+              radius: 10,
+              maxRadius: 220,
+              life: 0.45,
+              maxLife: 0.45,
+              color: '#fb923c',
+              lineWidth: 2.0,
+            });
+            this.spawnFloatingText(e.x, e.y - 26, '！发现目标，包抄！', '#fb923c');
+
+            const chainBuddies = this.enemies.filter(
+              (ally) =>
+                ally !== e &&
+                ally.alive &&
+                ally.state === 'patrol' &&
+                dist(e.x, e.y, ally.x, ally.y) <= 220
+            );
+            chainBuddies.forEach((backupBuddy, idx) => {
+              const side = idx % 2 === 0 ? 1 : -1;
+              const flankAng = aToP + side * Math.PI * 0.42;
+              const flankX = clamp(p.x + Math.cos(flankAng) * 72, 28, this.worldWidth - 28);
+              const flankY = clamp(p.y + Math.sin(flankAng) * 72, 28, this.worldHeight - 28);
               backupBuddy.state = 'alert';
               backupBuddy.suspicion = 1;
-              backupBuddy.alertPopTimer = 1.0;
-              backupBuddy.vigilantTimer = Math.max(backupBuddy.vigilantTimer, 4.0);
-              backupBuddy.rallyTarget = { x: p.x, y: p.y };
+              backupBuddy.alertPopTimer = 1.05;
+              backupBuddy.vigilantTimer = Math.max(backupBuddy.vigilantTimer, 4.5);
+              backupBuddy.rallyTarget = { x: flankX, y: flankY };
               backupBuddy.lastKnownPlayerPos = { x: p.x, y: p.y };
+              backupBuddy.losLostTimer = 0;
               if (isLocalChaseMode) {
                 backupBuddy.chaseTimer = localChaseDur;
               }
-              this.spawnFloatingText(backupBuddy.x, backupBuddy.y - 24, '！收到协防，正在包抄！', '#fb923c');
-            }
+              this.spawnFloatingText(backupBuddy.x, backupBuddy.y - 24, '！包抄合围！', '#fb923c');
+            });
 
             if (isLocalChaseMode) {
-              // Level 1 local pursuit: enemy blows whistle and chases player for 5s; hides in sorghum to de-escalate
               e.chaseTimer = localChaseDur;
-              e.lastKnownPlayerPos = { x: p.x, y: p.y };
               e.whistleRingTimer = 0.75;
               e.fireCooldown = Math.max(e.fireCooldown, 0.55);
               soundEngine.playOfficerWhistle();
-
-              // Nearby sentries hearing the whistle join the 5s search toward player's last spotted position
-              for (const ally of this.enemies) {
-                if (ally !== e && ally.alive && dist(e.x, e.y, ally.x, ally.y) <= 260) {
-                  ally.state = 'alert';
-                  ally.suspicion = 1;
-                  ally.chaseTimer = localChaseDur;
-                  ally.lastKnownPlayerPos = { x: p.x, y: p.y };
-                  ally.alertPopTimer = 1.0;
-                  ally.fireCooldown = Math.max(ally.fireCooldown, 0.65);
-                }
-              }
 
               if (this.alertStatus === 'STEALTH') {
                 this.alertStatus = 'ALERT';
@@ -3351,6 +4516,7 @@ export class GameEngine {
             e.state = 'alert';
             e.suspicion = 1;
             e.alertPopTimer = 0.9;
+            e.lastKnownPlayerPos = { x: p.x, y: p.y };
             e.fireCooldown = Math.max(e.fireCooldown, 0.45);
           }
         }
@@ -3358,11 +4524,43 @@ export class GameEngine {
 
       if (e.state === 'patrol') {
         e.aimTimer = 0;
-        if (e.suspicion > 0.02) {
+        if (e.suspicion > 0.02 && dToP <= effectivePatrolVision + 40 && hasLineOfSight(e.x, e.y, p.x, p.y, visionBlockers)) {
           // Pause patrol and turn curiously toward player while "?" fills
           e.angle = lerpAngle(e.angle, aToP, dt * 4.5);
+        } else if (e.investigatePos) {
+          // Acoustic Investigation state: walk over to last heard sound, scan left-right 2.5s, then return to patrol
+          const dSound = dist(e.x, e.y, e.investigatePos.x, e.investigatePos.y);
+          if (dSound <= 28 || e.investigateScanTimer > 0) {
+            if (e.investigateScanTimer <= 0) {
+              e.investigateScanTimer = 2.4 + Math.random() * 0.6;
+            }
+            e.investigateScanTimer -= dt;
+            e.angle += Math.sin(this.time * 4.2 + e.scanPhase) * 2.1 * dt;
+            if (e.investigateScanTimer <= 0) {
+              e.investigatePos = null;
+              e.lookAtTarget = null;
+              e.lookAtTimer = 0;
+            }
+          } else {
+            const targetA = Math.atan2(e.investigatePos.y - e.y, e.investigatePos.x - e.x);
+            e.angle = lerpAngle(e.angle, targetA, dt * 5.6);
+            let moveAngle = targetA;
+            const probeX = e.x + Math.cos(moveAngle) * 26;
+            const probeY = e.y + Math.sin(moveAngle) * 26;
+            if (!hasLineOfSight(e.x, e.y, probeX, probeY, solidColliders)) {
+              moveAngle += 0.9 * e.avoidDir;
+            }
+            const pos: Vec2 = {
+              x: e.x + Math.cos(moveAngle) * e.speed * 0.92 * dt,
+              y: e.y + Math.sin(moveAngle) * e.speed * 0.92 * dt,
+            };
+            for (const r of solidColliders) resolveCircleRect(pos, e.radius, r);
+            e.x = clamp(pos.x, 20, this.worldWidth - 20);
+            e.y = clamp(pos.y, 20, this.worldHeight - 20);
+            e.stepTimer += dt * 7;
+          }
         } else if (e.lookAtTimer > 0 && e.lookAtTarget) {
-          // Temporarily turn toward an acoustic distraction (e.g. village dog bark / water splash) for 3s
+          // Temporarily turn toward an acoustic distraction (e.g. village dog bark)
           e.lookAtTimer = Math.max(0, e.lookAtTimer - dt);
           const lookAngle = Math.atan2(e.lookAtTarget.y - e.y, e.lookAtTarget.x - e.x);
           e.angle = lerpAngle(e.angle, lookAngle, dt * 5.8);
@@ -3397,29 +4595,145 @@ export class GameEngine {
           }
         }
       } else {
-        // ALERT / COMBAT AI — differentiated by enemy role!
+        // ALERT / COMBAT TACTICAL AI — differentiated by enemy class & throttled every 0.25~0.38s!
         const alertSightRange = isLocalChaseMode
           ? p.inSorghum
             ? SORGHUM_DETECT_RANGE + 8
             : 340
-          : 480;
+          : p.inSorghum
+            ? 145
+            : 480;
         const canSeePlayer =
           dToP <= alertSightRange && hasLineOfSight(e.x, e.y, p.x, p.y, visionBlockers);
+
+        if (canSeePlayer) {
+          e.losLostTimer = 0;
+          e.lastKnownPlayerPos = { x: p.x, y: p.y };
+        } else {
+          e.losLostTimer += dt;
+        }
 
         if (isLocalChaseMode) {
           if (canSeePlayer) {
             e.chaseTimer = localChaseDur;
-            e.lastKnownPlayerPos = { x: p.x, y: p.y };
           } else {
             e.chaseTimer = Math.max(0, e.chaseTimer - dt);
             if (e.chaseTimer <= 0) {
-              // Lost player in sorghum / cover — de-escalate back to patrol
               e.state = 'patrol';
               e.suspicion = 0;
               e.suspicionSoundPlayed = false;
               e.aimTimer = 0;
               e.lastKnownPlayerPos = null;
+              e.coverTarget = null;
+              e.coverHoldTimer = 0;
               continue;
+            }
+          }
+        }
+
+        // Anti-wallhack: after >2.0s out of sight (behind cover/sorghum), enemy searches lastKnownPlayerPos!
+        const lostTrack = !canSeePlayer && e.losLostTimer >= 2.0 && e.lastKnownPlayerPos !== null;
+
+        // Reload & Post-Roll Pressure: bayonet troopers (and close-range infantry in L3+) rush openings!
+        const detectsOpening =
+          (p.reloadTimer > 0 || (e.kind === 'bayonet' && p.rollRecoverTimer > 0)) &&
+          dToP <= 330 &&
+          (canSeePlayer || e.losLostTimer < 1.5) &&
+          (e.kind === 'bayonet' ||
+            (e.kind === 'infantry' && this.currentLevel.id >= 3 && dToP <= 230));
+        if (detectsOpening) {
+          if (e.reloadRushTimer <= 0.1) {
+            soundEngine.playBayonetCharge();
+            this.spawnFloatingText(
+              e.x,
+              e.y - 26,
+              p.reloadTimer > 0 ? '趁他换弹！拼刺刀！' : '抓翻滚破绽！突刺！',
+              '#ef4444'
+            );
+          }
+          e.reloadRushTimer = Math.max(e.reloadRushTimer, 2.2);
+          e.aimTimer = 0;
+          e.coverTarget = null;
+          e.coverHoldTimer = 0;
+        }
+
+        const isSapperTargetingBridge =
+          e.kind === 'sapper' && this.defenseBridge !== null && this.defenseBridge.hp > 0;
+        const isBayonetRushing = e.kind === 'bayonet' || e.reloadRushTimer > 0;
+
+        // Throttled Tactical Evaluation (every 0.25 ~ 0.38s -> smooth 60fps on desktop & mobile!)
+        e.aiDecisionTimer -= dt;
+        if (e.aiDecisionTimer <= 0) {
+          e.aiDecisionTimer = 0.25 + Math.random() * 0.13;
+
+          // 1) Check active player grenades to scatter away from blast zone
+          if (e.kind !== 'sapper' && e.kind !== 'gunner' && e.panicDodgeTimer <= 0) {
+            for (const g of this.grenades) {
+              if (!g.fromPlayer) continue;
+              const dg = dist(e.x, e.y, g.targetX, g.targetY);
+              if (dg <= g.blastRadius + 46) {
+                const awayA = dg > 2 ? Math.atan2(e.y - g.targetY, e.x - g.targetX) : Math.random() * Math.PI * 2;
+                e.panicDodgeTimer = 0.78;
+                e.panicDodgeDir = { x: Math.cos(awayA), y: Math.sin(awayA) };
+                e.alertPopTimer = Math.max(e.alertPopTimer, 0.75);
+                e.aimTimer = 0;
+                break;
+              }
+            }
+          }
+
+          // 2) Infantry cover-seeking: low HP (<50%) OR after firing 2 shots -> seek nearby sandbag/wreck cover!
+          if (
+            e.kind === 'infantry' &&
+            !this.isDefenseLevel() &&
+            e.reloadRushTimer <= 0 &&
+            e.panicDodgeTimer <= 0 &&
+            e.coverHoldTimer <= 0 &&
+            e.coverSearchCooldown <= 0 &&
+            !e.coverTarget &&
+            (e.hp <= e.maxHp * 0.5 || e.shotsFiredSinceCover >= 2) &&
+            canSeePlayer
+          ) {
+            const spot = this.findNearbyCoverPoint(e, p.x, p.y, solidColliders, visionBlockers);
+            if (spot) {
+              e.coverTarget = spot;
+              e.aimTimer = 0;
+            }
+          }
+
+          // 3) Gunner suppressive fire trigger: player just ducked behind cover -> 3s suppression!
+          if (
+            e.kind === 'gunner' &&
+            e.overheatTimer <= 0 &&
+            e.suppressTimer <= 0 &&
+            !canSeePlayer &&
+            e.losLostTimer > 0.15 &&
+            e.losLostTimer < 2.2 &&
+            dToP <= 390 &&
+            e.lastKnownPlayerPos
+          ) {
+            e.suppressTimer = 3.0;
+            e.suppressTarget = { ...e.lastKnownPlayerPos };
+            this.spawnFloatingText(e.x, e.y - 26, '火力压制掩体！', '#fb923c');
+          }
+        }
+
+        // Infantry cover-hold timer countdown when tucked behind cover
+        let holdingCover = false;
+        if (e.coverTarget && e.kind === 'infantry' && e.reloadRushTimer <= 0 && e.panicDodgeTimer <= 0) {
+          const dCov = dist(e.x, e.y, e.coverTarget.x, e.coverTarget.y);
+          if (dCov <= 16) {
+            if (e.coverHoldTimer <= 0) {
+              e.coverHoldTimer = 1.2;
+            }
+            e.coverHoldTimer -= dt;
+            holdingCover = true;
+            if (e.coverHoldTimer <= 0) {
+              // Done ducking — peek out and resume shooting!
+              e.coverTarget = null;
+              e.shotsFiredSinceCover = 0;
+              e.coverSearchCooldown = 3.4;
+              e.fireCooldown = Math.min(e.fireCooldown, 0.25);
             }
           }
         }
@@ -3433,83 +4747,182 @@ export class GameEngine {
           e.rallyTarget = null;
         }
 
+        // Resolve officer bodyguard target if guarding a living Officer
+        let guardPos: Vec2 | null = null;
+        if (e.guardingOfficerId && e.guardTimer > 0) {
+          const boss = this.enemies.find((o) => o.id === e.guardingOfficerId && o.alive);
+          if (boss) {
+            const toThreat = Math.atan2(p.y - boss.y, p.x - boss.x);
+            guardPos = {
+              x: clamp(boss.x + Math.cos(toThreat) * 58, 26, this.worldWidth - 26),
+              y: clamp(boss.y + Math.sin(toThreat) * 58, 26, this.worldHeight - 26),
+            };
+          } else {
+            e.guardingOfficerId = null;
+            e.guardTimer = 0;
+          }
+        }
+
         const defenseLineX = this.currentLevel.defenseLineX ?? 136;
-        const navTargetX = this.isDefenseLevel()
-          ? defenseLineX - 48
-          : isLocalChaseMode
-            ? (e.lastKnownPlayerPos?.x ?? p.x)
-            : e.rallyTarget
-              ? e.rallyTarget.x
-              : p.x;
-        const navTargetY = this.isDefenseLevel()
-          ? e.isCourier
-            ? 150
-            : e.rallyTarget
-              ? e.rallyTarget.y
-              : e.y
-          : isLocalChaseMode
-            ? (e.lastKnownPlayerPos?.y ?? p.y)
-            : e.rallyTarget
-              ? e.rallyTarget.y
-              : p.y;
+        const bridge = this.defenseBridge;
+
+        // Compute class-aware navigation destination
+        let navTargetX = p.x;
+        let navTargetY = p.y;
+        let isRetreating = false;
+
+        if (e.panicDodgeTimer > 0 && e.panicDodgeDir) {
+          navTargetX = e.x + e.panicDodgeDir.x * 120;
+          navTargetY = e.y + e.panicDodgeDir.y * 120;
+        } else if (isSapperTargetingBridge && bridge) {
+          navTargetX = bridge.x + bridge.w + 8;
+          navTargetY = clamp(e.y, bridge.y + 18, bridge.y + bridge.h - 18);
+        } else if (e.coverTarget && !holdingCover) {
+          navTargetX = e.coverTarget.x;
+          navTargetY = e.coverTarget.y;
+        } else if (guardPos && !this.isDefenseLevel()) {
+          navTargetX = guardPos.x;
+          navTargetY = guardPos.y;
+        } else if (isBayonetRushing) {
+          const targetPx = lostTrack && e.lastKnownPlayerPos ? e.lastKnownPlayerPos.x : p.x;
+          const targetPy = lostTrack && e.lastKnownPlayerPos ? e.lastKnownPlayerPos.y : p.y;
+          // Bayonet troopers curve laterally to flank unless exploiting reload/roll-end or very close!
+          if (e.kind === 'bayonet' && e.reloadRushTimer <= 0 && dToP > 82 && !lostTrack) {
+            const perpAngle = aToP + Math.PI * 0.5 * e.flankSide;
+            navTargetX = clamp(targetPx + Math.cos(perpAngle) * 68, 28, this.worldWidth - 28);
+            navTargetY = clamp(targetPy + Math.sin(perpAngle) * 68, 28, this.worldHeight - 28);
+          } else {
+            navTargetX = targetPx;
+            navTargetY = targetPy;
+          }
+        } else if (e.kind === 'officer' && !this.isDefenseLevel() && canSeePlayer && dToP < 175) {
+          // Officer kites backward while shooting to maintain mid-long backline standoff!
+          isRetreating = true;
+          const backA = aToP + Math.PI;
+          navTargetX = clamp(e.x + Math.cos(backA) * 110, 28, this.worldWidth - 28);
+          navTargetY = clamp(e.y + Math.sin(backA) * 110, 28, this.worldHeight - 28);
+        } else if (this.isDefenseLevel()) {
+          navTargetX = defenseLineX - 48;
+          navTargetY = e.isCourier ? 150 : e.rallyTarget ? e.rallyTarget.y : e.y;
+        } else if (isLocalChaseMode || lostTrack) {
+          navTargetX = e.lastKnownPlayerPos?.x ?? p.x;
+          navTargetY = e.lastKnownPlayerPos?.y ?? p.y;
+        } else if (e.rallyTarget) {
+          navTargetX = e.rallyTarget.x;
+          navTargetY = e.rallyTarget.y;
+        }
+
         const distToNav = dist(e.x, e.y, navTargetX, navTargetY);
         const navAngle = Math.atan2(navTargetY - e.y, navTargetX - e.x);
 
         const turnSpeed =
-          e.kind === 'gunner' ? 3.5 : e.kind === 'officer' ? 6.8 : 5.4;
+          e.kind === 'gunner' ? 3.5 : e.kind === 'officer' || isBayonetRushing ? 7.2 : 5.4;
 
         // Infantry holds steady while in 0.4s red-line aiming phase
-        const isInfantryAiming = e.kind === 'infantry' && e.aimTimer > 0;
+        const isInfantryAiming = e.kind === 'infantry' && e.aimTimer > 0 && e.reloadRushTimer <= 0;
 
         if (!isInfantryAiming) {
-          if (isLocalChaseMode && !canSeePlayer && distToNav < 24) {
-            // Reached last known position: sweep flashlight side-to-side searching
+          if (isSapperTargetingBridge || e.panicDodgeTimer > 0) {
+            e.angle = lerpAngle(e.angle, navAngle, dt * turnSpeed);
+          } else if (e.kind === 'gunner' && e.suppressTimer > 0 && e.suppressTarget) {
+            const supA = Math.atan2(e.suppressTarget.y - e.y, e.suppressTarget.x - e.x);
+            const sweep = Math.sin(this.time * 5.2 + e.scanPhase) * 0.22;
+            e.angle = lerpAngle(e.angle, supA + sweep, dt * 4.5);
+          } else if ((isLocalChaseMode || lostTrack) && !canSeePlayer && distToNav < 26) {
+            // Reached last known position after losing LOS: sweep left-right searching!
             e.angle += Math.sin(this.time * 4.5 + e.scanPhase) * 2.2 * dt;
           } else {
-            e.angle = lerpAngle(e.angle, canSeePlayer ? aToP : navAngle, dt * turnSpeed);
+            e.angle = lerpAngle(
+              e.angle,
+              isRetreating
+                ? aToP
+                : isBayonetRushing && !lostTrack
+                  ? aToP
+                  : canSeePlayer
+                    ? aToP
+                    : navAngle,
+              dt * turnSpeed
+            );
           }
         }
 
-        const preferredDist =
-          e.kind === 'gunner'
+        const preferredDist = isBayonetRushing
+          ? 16
+          : e.kind === 'gunner'
             ? 250
             : e.kind === 'grenadier'
-              ? 185
+              ? 195
               : e.kind === 'officer'
-                ? 135
+                ? 230
                 : 175;
+        const sapperAtBridge =
+          isSapperTargetingBridge &&
+          bridge !== null &&
+          e.x <= bridge.x + bridge.w + 22 &&
+          e.y >= bridge.y - 10 &&
+          e.y <= bridge.y + bridge.h + 10;
+
         const shouldAdvance =
           !isInfantryAiming &&
-          (this.isDefenseLevel()
-            ? e.isCourier
-              ? true
-              : e.kind === 'gunner'
-                ? !canSeePlayer || dToP > 235
-                : true
-            : isLocalChaseMode
-              ? canSeePlayer
-                ? dToP > preferredDist
-                : distToNav >= 24
-              : !canSeePlayer || dToP > preferredDist);
+          !holdingCover &&
+          !(e.kind === 'gunner' && (e.suppressTimer > 0 || e.overheatTimer > 0)) &&
+          (e.panicDodgeTimer > 0
+            ? true
+            : e.coverTarget !== null
+              ? distToNav > 14
+              : isRetreating
+                ? true
+                : guardPos !== null && !this.isDefenseLevel()
+                  ? distToNav > 24
+                  : isSapperTargetingBridge
+                    ? !sapperAtBridge
+                    : isBayonetRushing
+                      ? lostTrack
+                        ? distToNav >= 24
+                        : dToP > preferredDist
+                      : this.isDefenseLevel()
+                        ? e.isCourier
+                          ? true
+                          : e.kind === 'gunner'
+                            ? !canSeePlayer || dToP > 235
+                            : true
+                        : isLocalChaseMode || lostTrack
+                          ? canSeePlayer
+                            ? dToP > preferredDist
+                            : distToNav >= 26
+                          : !canSeePlayer || dToP > preferredDist);
 
         if (shouldAdvance) {
-          const chaseMult = this.isDefenseLevel()
-            ? e.isCourier
-              ? 1.15
-              : e.kind === 'gunner'
-                ? 1.05
-                : e.kind === 'officer'
-                  ? 1.25
-                  : e.kind === 'grenadier'
-                    ? 1.1
-                    : 1.15
-            : e.kind === 'gunner'
-              ? 1.05
-              : e.kind === 'officer'
-                ? 1.48
-                : e.kind === 'grenadier'
-                  ? 1.32
-                  : 1.42;
+          const chaseMult =
+            e.panicDodgeTimer > 0
+              ? 1.55
+              : isSapperTargetingBridge
+                ? 1.24
+                : e.reloadRushTimer > 0
+                  ? 1.68
+                  : e.kind === 'bayonet'
+                    ? 1.38
+                    : isRetreating
+                      ? 0.96
+                      : e.coverTarget
+                        ? 1.38
+                        : this.isDefenseLevel()
+                          ? e.isCourier
+                            ? 1.15
+                            : e.kind === 'gunner'
+                              ? 1.05
+                              : e.kind === 'officer'
+                                ? 1.22
+                                : e.kind === 'grenadier'
+                                  ? 1.1
+                                  : 1.15
+                          : e.kind === 'gunner'
+                            ? 1.05
+                            : e.kind === 'officer'
+                              ? 1.32
+                              : e.kind === 'grenadier'
+                                ? 1.28
+                                : 1.36;
           const slowMult = e.slowTimer > 0 ? 0.52 : 1.0;
           const chaseSpeed = e.speed * chaseMult * slowMult;
           let moveAngle = navAngle;
@@ -3571,74 +4984,155 @@ export class GameEngine {
 
           e.x = clamp(pos.x, 20, this.worldWidth - 20);
           e.y = clamp(pos.y, 20, this.worldHeight - 20);
-          e.stepTimer += dt * 9;
+          e.stepTimer += dt * (e.reloadRushTimer > 0 ? 13 : 9);
         }
 
         // Role-specific combat attacks & abilities
-        if (e.kind === 'infantry') {
-          // Bolt-action rifle: 0.4s red aim-line telegraph -> fast single shot
-          if (e.aimTimer > 0) {
-            e.aimTimer -= dt;
-            // Track gently during first 0.22s, lock final 0.18s so player can dodge!
-            if (e.aimTimer > 0.18 && canSeePlayer) {
-              e.angle = lerpAngle(e.angle, aToP, dt * 7);
-              e.aimTargetX = p.x;
-              e.aimTargetY = p.y;
-            }
-            if (!canSeePlayer && e.aimTimer > 0.18) {
-              e.aimTimer = 0; // Abort if player broke LOS early behind sandbag/sorghum
-            } else if (e.aimTimer <= 0) {
-              this.fireEnemyWeapon(e, 465, 0.025, false);
-              e.fireCooldown = 1.35 + Math.random() * 0.35;
+        if (e.panicDodgeTimer > 0) {
+          // Scattering away from player grenade — skip shooting briefly
+        } else if (isSapperTargetingBridge) {
+          if (sapperAtBridge && e.sabotageCooldown <= 0) {
+            e.sabotageCooldown = 1.65;
+            this.damageDefenseBridge(16, '日军工兵正在炸毁木桥！');
+            if (this.phase !== 'PLAYING') return;
+          }
+        } else if (isBayonetRushing) {
+          // Bayonet melee lunge at close range
+          if (dToP <= e.radius + p.radius + 11 && e.fireCooldown <= 0) {
+            e.fireCooldown = 1.05;
+            soundEngine.playBladeSlash();
+            this.spawnImpactSparks((e.x + p.x) / 2, (e.y + p.y) / 2, '#f87171', 8);
+            if (p.invulnTimer <= 0) {
+              this.damagePlayer(1);
+              if (this.phase !== 'PLAYING') return;
             }
           } else if (
+            e.kind === 'bayonet' &&
+            e.reloadRushTimer <= 0 &&
+            dToP > 215 &&
             canSeePlayer &&
             e.fireCooldown <= 0 &&
             Math.abs(angleDiff(e.angle, aToP)) < 0.34
           ) {
-            e.aimTimer = INFANTRY_AIM_DURATION;
-            e.aimTargetX = p.x;
-            e.aimTargetY = p.y;
+            this.fireEnemyWeapon(e, 415, 0.08, false);
+            e.fireCooldown = 2.0 + Math.random() * 0.35;
+          }
+        } else if (e.kind === 'infantry') {
+          // Skip firing while ducked behind cover
+          if (!holdingCover && !e.coverTarget) {
+            if (e.aimTimer > 0) {
+              e.aimTimer -= dt;
+              if (e.aimTimer > 0.18 && canSeePlayer) {
+                e.angle = lerpAngle(e.angle, aToP, dt * 7);
+                e.aimTargetX = p.x;
+                e.aimTargetY = p.y;
+              }
+              if (!canSeePlayer && e.aimTimer > 0.18) {
+                e.aimTimer = 0;
+              } else if (e.aimTimer <= 0) {
+                this.fireEnemyWeapon(e, 465, 0.025, false);
+                e.shotsFiredSinceCover++;
+                e.fireCooldown = 1.35 + Math.random() * 0.35;
+              }
+            } else if (
+              canSeePlayer &&
+              e.fireCooldown <= 0 &&
+              Math.abs(angleDiff(e.angle, aToP)) < 0.34
+            ) {
+              e.aimTimer = INFANTRY_AIM_DURATION;
+              e.aimTargetX = p.x;
+              e.aimTargetY = p.y;
+            }
           }
         } else if (e.kind === 'gunner') {
-          // Heavy MG: 3~5 round fan-spread suppressive burst
-          if (e.burstRemaining > 0) {
+          // Heavy MG: 3s continuous cover suppression + clear 2.2s overheat/reload window!
+          if (e.overheatTimer > 0) {
+            e.burstRemaining = 0;
+            e.suppressTimer = 0;
+          } else if (e.suppressTimer > 0) {
+            e.suppressTimer = Math.max(0, e.suppressTimer - dt);
+            if (e.fireCooldown <= 0) {
+              this.fireEnemyWeapon(e, 350, 0.12, true);
+              e.shotsFiredSinceCover++;
+              e.fireCooldown = 0.24;
+            }
+            if (e.suppressTimer <= 0) {
+              e.suppressTarget = null;
+              e.overheatTimer = 2.2;
+              e.shotsFiredSinceCover = 0;
+              this.spawnFloatingText(e.x, e.y - 26, '机枪散热换弹！', '#38bdf8');
+            }
+          } else if (e.burstRemaining > 0) {
             e.burstTimer -= dt;
             if (e.burstTimer <= 0) {
               const shotIdx = e.burstTotal - e.burstRemaining;
               const fanSpread =
                 e.burstTotal > 1
-                  ? ((shotIdx / (e.burstTotal - 1)) - 0.5) * 0.44
+                  ? (shotIdx / (e.burstTotal - 1) - 0.5) * 0.44
                   : 0;
               this.fireEnemyWeapon(e, 345, 0.05, true, fanSpread);
+              e.shotsFiredSinceCover++;
               e.burstRemaining--;
               e.burstTimer = 0.11;
+              if (e.burstRemaining === 0 && e.shotsFiredSinceCover >= 8) {
+                e.overheatTimer = 2.2;
+                e.shotsFiredSinceCover = 0;
+                this.spawnFloatingText(e.x, e.y - 26, '机枪散热换弹！', '#38bdf8');
+              }
             }
           } else if (
             canSeePlayer &&
             e.fireCooldown <= 0 &&
             Math.abs(angleDiff(e.angle, aToP)) < 0.36
           ) {
-            const count = 3 + Math.floor(Math.random() * 3); // 3~5 rounds
+            const count = 4 + Math.floor(Math.random() * 2); // 4~5 rounds
             e.burstTotal = count;
             e.burstRemaining = count;
             e.burstTimer = 0;
-            e.fireCooldown = 1.75;
+            e.fireCooldown = 1.65;
           }
         } else if (e.kind === 'officer') {
-          // Officer: blows whistle to accelerate reinforcements (only in chapters with reinforcement gates)
-          if (
-            this.currentLevel.reinforcements.gates.length > 0 &&
-            canSeePlayer &&
-            e.whistleCooldown <= 0 &&
-            dToP <= 380
-          ) {
-            e.whistleCooldown = 8.5;
-            e.whistleRingTimer = 0.75;
-            this.alarmCount++;
-            soundEngine.playOfficerWhistle();
-            this.accelerateReinforcements(4.5);
-            this.spawnFloatingText(e.x, e.y - 26, '军官吹哨！增援加速！', '#fde047');
+          // Officer: blows whistle when player approaches -> calls nearby guards to protect him (+ accelerates reinforcements)
+          if (canSeePlayer && e.whistleCooldown <= 0 && dToP <= 340) {
+            const urgentClose = dToP <= 215;
+            if (urgentClose || this.currentLevel.reinforcements.gates.length > 0) {
+              e.whistleCooldown = 8.5;
+              e.whistleRingTimer = 0.75;
+              soundEngine.playOfficerWhistle();
+
+              // Summon up to 3 nearby soldiers to shield the Officer!
+              const bodyguards = this.enemies
+                .filter(
+                  (ally) =>
+                    ally !== e &&
+                    ally.alive &&
+                    ally.kind !== 'officer' &&
+                    ally.kind !== 'sapper' &&
+                    dist(e.x, e.y, ally.x, ally.y) <= 340
+                )
+                .sort((a, b) => dist(e.x, e.y, a.x, a.y) - dist(e.x, e.y, b.x, b.y))
+                .slice(0, 3);
+              for (const bg of bodyguards) {
+                bg.state = 'alert';
+                bg.suspicion = 1;
+                bg.guardingOfficerId = e.id;
+                bg.guardTimer = 4.5;
+                bg.alertPopTimer = Math.max(bg.alertPopTimer, 0.8);
+              }
+
+              if (this.currentLevel.reinforcements.gates.length > 0) {
+                this.alarmCount++;
+                this.accelerateReinforcements(4.5);
+                this.spawnFloatingText(
+                  e.x,
+                  e.y - 26,
+                  bodyguards.length > 0 ? '军官吹哨！护卫靠拢·增援加速！' : '军官吹哨！增援加速！',
+                  '#fde047'
+                );
+              } else if (bodyguards.length > 0) {
+                this.spawnFloatingText(e.x, e.y - 26, '军官吹哨！附近士兵前来护卫！', '#fde047');
+              }
+            }
           }
 
           if (e.burstRemaining > 0) {
@@ -3659,14 +5153,17 @@ export class GameEngine {
             e.fireCooldown = 1.15 + Math.random() * 0.25;
           }
         } else if (e.kind === 'grenadier') {
-          // Grenadier: tosses hand grenades at mid-close range with 1.2s shrinking red warning ring
+          // Grenadier: predictive lead hand grenade toss based on player's movement velocity!
           if (
             dToP >= 80 &&
-            dToP <= 315 &&
+            dToP <= 325 &&
             e.grenadeCooldown <= 0 &&
-            canSeePlayer
+            (canSeePlayer || (e.losLostTimer < 1.5 && e.lastKnownPlayerPos !== null))
           ) {
-            this.throwEnemyGrenade(e, p.x, p.y);
+            const leadTime = clamp(dToP / 390, 0.22, 0.62);
+            const baseTx = canSeePlayer ? p.x + p.vx * leadTime * 0.65 : e.lastKnownPlayerPos!.x;
+            const baseTy = canSeePlayer ? p.y + p.vy * leadTime * 0.65 : e.lastKnownPlayerPos!.y;
+            this.throwEnemyGrenade(e, baseTx, baseTy);
             e.grenadeCooldown = 4.2 + Math.random() * 1.1;
             e.fireCooldown = Math.max(e.fireCooldown, 1.0);
           } else if (
@@ -3679,8 +5176,13 @@ export class GameEngine {
           }
         }
 
-        // Level 5 defense boundary breach check: enemy crossing west line x <= defenseLineX breaches!
-        if (this.isDefenseLevel() && e.alive && e.x <= (this.currentLevel.defenseLineX ?? 136)) {
+        // Level 5 defense boundary breach check: non-sapper enemy crossing west line breaches!
+        if (
+          this.isDefenseLevel() &&
+          e.kind !== 'sapper' &&
+          e.alive &&
+          e.x <= (this.currentLevel.defenseLineX ?? 136)
+        ) {
           const maxBreaches = this.currentLevel.defenseMaxBreaches ?? 5;
           e.alive = false;
           this.defenseBreaches++;
@@ -3719,8 +5221,8 @@ export class GameEngine {
   }
 
   private throwEnemyGrenade(enemy: Enemy, tx: number, ty: number): void {
-    const jitterX = (Math.random() - 0.5) * 28;
-    const jitterY = (Math.random() - 0.5) * 28;
+    const jitterX = (Math.random() - 0.5) * 22;
+    const jitterY = (Math.random() - 0.5) * 22;
     const targetX = clamp(tx + jitterX, 26, this.worldWidth - 26);
     const targetY = clamp(ty + jitterY, 26, this.worldHeight - 26);
 
@@ -3740,7 +5242,7 @@ export class GameEngine {
       blastRadius: 68,
     });
     soundEngine.playGrenadeThrow();
-    this.spawnFloatingText(enemy.x, enemy.y - 24, '手榴弹！', '#fb923c');
+    this.spawnFloatingText(enemy.x, enemy.y - 24, '预判手榴弹！', '#fb923c');
   }
 
   private updateGrenades(dt: number): void {
@@ -3772,6 +5274,7 @@ export class GameEngine {
     this.createExplosionVisuals(g.x, g.y, g.blastRadius + 14, Boolean(g.fromPlayer));
     this.addShake(g.fromPlayer ? 10.5 : 8.5);
     soundEngine.playExplosion(Boolean(g.fromPlayer));
+    this.notifySoundInvestigation(g.x, g.y, 440, 0.65);
 
     if (g.fromPlayer) {
       // Player hand grenade blasts enemy clusters cleanly without destroying friendly sandbags
@@ -3820,6 +5323,16 @@ export class GameEngine {
       if (dist(g.x, g.y, bcx, bcy) <= (g.fromPlayer ? 124 : 96)) {
         this.collapseRoadblockBridge();
       }
+    }
+
+    // Level 5 Armored Truck takes heavy blast damage from player hand grenades!
+    if (
+      g.fromPlayer &&
+      this.armoredTruck &&
+      this.armoredTruck.alive &&
+      dist(g.x, g.y, this.armoredTruck.x, this.armoredTruck.y) <= g.blastRadius + 56
+    ) {
+      this.damageArmoredTruck(55, '手榴弹重创装甲卡车！');
     }
   }
 
@@ -4065,6 +5578,42 @@ export class GameEngine {
       }
 
       if (b.fromPlayer) {
+        // Check Level 5 Armored Truck hit: frontal armor bounces bullets; rear/flank takes chip damage!
+        if (this.armoredTruck && this.armoredTruck.alive) {
+          const truck = this.armoredTruck;
+          const truckRect: Rect = {
+            x: truck.x - truck.w / 2,
+            y: truck.y - truck.h / 2,
+            w: truck.w,
+            h: truck.h,
+          };
+          const truckT = rayRectIntersectT(b.prevX, b.prevY, b.x, b.y, truckRect);
+          if (truckT !== null) {
+            const hx = b.prevX + (b.x - b.prevX) * truckT;
+            const hy = b.prevY + (b.y - b.prevY) * truckT;
+            const hitFrontalArmor = b.vx > 0 && hx < truck.x + 12;
+            if (hitFrontalArmor) {
+              soundEngine.playRicochet();
+              this.spawnImpactSparks(hx, hy, '#fef08a', 9);
+              this.spawnImpactSparks(hx, hy, '#ffffff', 5);
+              if (this.ricochetHintCooldown <= 0) {
+                this.ricochetHintCooldown = 2.0;
+                this.spawnFloatingText(
+                  truck.x - 16,
+                  truck.y - 36,
+                  '正面跳弹！手榴弹炸侧翼或引爆油桶！',
+                  '#fde047'
+                );
+              }
+            } else {
+              this.damageArmoredTruck(10);
+              this.spawnImpactSparks(hx, hy, '#fb923c', 7);
+            }
+            this.bullets.splice(i, 1);
+            continue;
+          }
+        }
+
         let hitEnemy = false;
         for (const e of this.enemies) {
           if (!e.alive) continue;
@@ -4134,7 +5683,11 @@ export class GameEngine {
       if (e.isCourier) {
         this.dropCourierTelegram(e);
       } else if (e.kind === 'officer') {
-        this.dropOfficerClue(e);
+        if (this.isEndlessLevel()) {
+          this.dropEndlessOfficerSupplies(e);
+        } else {
+          this.dropOfficerClue(e);
+        }
       } else {
         this.maybeDropEnemyLoot(e);
       }
@@ -4185,16 +5738,21 @@ export class GameEngine {
     this.spawnImpactSparks(p.x, p.y, '#ef4444', 10);
 
     if (p.hp <= 0) {
-      this.defeatReason =
-        this.currentLevel.id === 1
-          ? '侦察行动暴露，我方侦察员在巡逻哨围追中光荣负伤。'
-          : this.currentLevel.id === 2
-            ? '渡河先头部队在河岸暗哨交火中光荣负伤。'
-            : this.currentLevel.id === 5
-              ? '王董堡公路火力猛烈，我方阻击战士光荣负伤。'
-              : this.currentLevel.id === 6
-                ? '火海突围中敌军火力封锁了退路，我方突击队员光荣负伤。'
-                : '敌军火力封锁了机场跑道，我方突击队员光荣负伤。';
+      if (this.isEndlessLevel()) {
+        this.recordEndlessBest();
+        this.defeatReason = '赵崇德营长率突击队血战至最后一发子弹，壮烈殉国，浩气长存！';
+      } else {
+        this.defeatReason =
+          this.currentLevel.id === 1
+            ? '侦察行动暴露，我方侦察员在巡逻哨围追中光荣负伤。'
+            : this.currentLevel.id === 2
+              ? '渡河先头部队在河岸暗哨交火中光荣负伤。'
+              : this.currentLevel.id === 5
+                ? '王董堡公路火力猛烈，我方阻击战士光荣负伤。'
+                : this.currentLevel.id === 6
+                  ? '火海突围中敌军火力封锁了退路，我方突击队员光荣负伤。'
+                  : '敌军火力封锁了机场跑道，我方突击队员光荣负伤。';
+      }
       this.phase = 'DEFEAT';
       soundEngine.playDefeat();
     }
@@ -4234,6 +5792,7 @@ export class GameEngine {
     this.createExplosionVisuals(b.x, b.y, blastRadius, false);
     this.addShake(b.chainDepth >= 2 ? 12 : 9.5);
     soundEngine.playExplosion(false);
+    this.notifySoundInvestigation(b.x, b.y, 480, 0.72);
     this.triggerAlarm('油桶爆炸，警报拉响！');
 
     // Damage enemies in blast radius (knocks down nearby patrols!)
@@ -4288,6 +5847,15 @@ export class GameEngine {
       if (dist(b.x, b.y, bcx, bcy) <= 155) {
         this.collapseRoadblockBridge();
       }
+    }
+
+    // Level 5 Armored Truck takes massive chain-blast damage from detonated highway oil barrels!
+    if (
+      this.armoredTruck &&
+      this.armoredTruck.alive &&
+      dist(b.x, b.y, this.armoredTruck.x, this.armoredTruck.y) <= blastRadius + 62
+    ) {
+      this.damageArmoredTruck(85, '油桶爆破重创装甲卡车！');
     }
 
     this.pushHud(true);

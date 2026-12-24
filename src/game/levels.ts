@@ -5,6 +5,7 @@ import type {
   Bunker,
   BurningWreck,
   CoreIntelBox,
+  DefenseBridge,
   DogPost,
   Enemy,
   EnemyKind,
@@ -126,6 +127,22 @@ const FIRE_BREAKOUT_TERRAIN: LevelThemeColors = {
   reedTip: '#8fa87a',
   grass: '#4b6349',
   grassHighlight: '#5e7a5a',
+  sandbag: '#bfa77a',
+  nightTintAlpha: 0,
+  outageTintAlpha: 0,
+};
+
+const ENDLESS_LAST_STAND_TERRAIN: LevelThemeColors = {
+  soil: '#5b5248',
+  soilDark: '#4d443c',
+  soilLight: '#685e53',
+  runway: '#665b50',
+  runwayShoulder: '#574d43',
+  runwayMarking: '#e2d5be',
+  road: '#8a7a63',
+  roadEdge: '#72634f',
+  grass: '#4c5947',
+  grassHighlight: '#5e6e58',
   sandbag: '#bfa77a',
   nightTintAlpha: 0,
   outageTintAlpha: 0,
@@ -1423,9 +1440,9 @@ export const LEVELS: LevelConfig[] = [
     id: 5,
     chapterLabel: '第 5 关',
     title: '断路阻击',
-    subtitle: '王董堡防守 90s',
+    subtitle: '守桥阻击 · 反装甲车',
     briefing:
-      '依托王董堡西南公路咽喉的沙袋阵地与弹药补给箱，利用步枪、手榴弹与中段路桥油桶阻截东侧涌来的三波日军增援，死守撤离防线 90 秒！',
+      '依托王董堡沙袋阵地死守左侧【王董堡撤离木桥】90 秒！拦截无视玩家直扑木桥的敌方工兵，并在倒计时 45 秒左右用手榴弹或公路油桶陷阱摧毁东侧驶入的日军装甲卡车！',
     unlocked: true,
     playable: true,
     terrainStyle: 'roadblock_defense',
@@ -1435,12 +1452,26 @@ export const LEVELS: LevelConfig[] = [
     defenseDuration: 90,
     defenseLineX: 136,
     defenseMaxBreaches: 5,
+    defenseBridge: {
+      id: 'bridge_l5_west',
+      x: 74,
+      y: 286,
+      w: 72,
+      h: 228,
+      hp: 100,
+      maxHp: 100,
+      label: '王董堡撤离木桥',
+    },
+    armoredTruckSpawnTime: 45,
     playerMagSize: 8,
     playerStartAmmo: 32,
     playerMaxAmmo: 48,
     playerMaxGrenades: 2,
     sandbagDamageMult: 1.4,
-    initialMedkits: [{ x: 224, y: 492 }],
+    initialMedkits: [
+      { x: 224, y: 492 },
+      { x: 196, y: 212 },
+    ],
     coreIntelDropsFromCourier: true,
     mapSize: { width: 1200, height: 800 },
     terrain: { ...ROADBLOCK_DEFENSE_TERRAIN },
@@ -1450,9 +1481,9 @@ export const LEVELS: LevelConfig[] = [
       y: 230,
       w: 120,
       h: 340,
-      label: '撤离通道防线',
+      label: '王董堡撤离木桥',
     },
-    extractionLockedLabel: '坚守阵地 90 秒',
+    extractionLockedLabel: '坚守木桥 90 秒',
     extractionTimeLimit: 0,
     powerOutageDuration: 0,
     ammoDepot: {
@@ -1470,7 +1501,7 @@ export const LEVELS: LevelConfig[] = [
       y: 284,
       w: 72,
       h: 232,
-      label: '木质路桥',
+      label: '中段木路障',
       craterSlowDuration: 3.0,
     },
     coreIntelBox: {
@@ -1530,17 +1561,19 @@ export const LEVELS: LevelConfig[] = [
       { id: 'crate_l5_2', x: 186, y: 506, w: 34, h: 26, kind: 'crate', blocksVision: true, blocksBullets: true },
     ],
     aircraft: [],
-    // 2 pre-placed highway oil barrel / demolition points right beside the wooden roadblock bridge!
+    // Strategic highway oil barrels (mid roadblock + east/west armored truck ambush traps!)
     barrels: [
+      { x: 472, y: 400 },
       { x: 590, y: 334, isFuelDepot: true },
       { x: 590, y: 466, isFuelDepot: true },
+      { x: 808, y: 400, isFuelDepot: true },
     ],
     searchlights: [],
-    // Initial Wave 1 vanguard advancing from east highway
+    // Initial Wave 1 vanguard advancing from east highway (includes 1 sapper rushing the bridge!)
     enemies: [
       {
         id: 'l5_init_1',
-        kind: 'infantry',
+        kind: 'bayonet',
         waypoints: [
           { x: 1090, y: 348 },
           { x: 96, y: 356 },
@@ -1549,10 +1582,10 @@ export const LEVELS: LevelConfig[] = [
       },
       {
         id: 'l5_init_2',
-        kind: 'infantry',
+        kind: 'sapper',
         waypoints: [
           { x: 1138, y: 448 },
-          { x: 96, y: 444 },
+          { x: 132, y: 400 },
         ],
         overrideAngle: Math.PI,
       },
@@ -1617,9 +1650,9 @@ export const LEVELS: LevelConfig[] = [
     id: 6,
     chapterLabel: '第 6 关',
     title: '血战归队',
-    subtitle: '火海护送突围',
+    subtitle: '蔓延火海 · 河岸死守15s',
     briefing:
-      '护送负伤战友林小栓自烈火冲天的阳明堡机场边缘一路向东突围，避开敌军迫击炮火与两道机枪封锁线，利用油桶炸退追兵，共同踏入滹沱河岸接应点完成全战役归队！',
+      '左侧机场烈焰正持续向右蔓延！护送负伤战友林小栓一路向东突围（半跪喘气时按 E 拉起可获战友补给），全员踏入滹沱河岸后更须顶住 15 秒密集反扑与炮火方可归队！',
     unlocked: true,
     playable: true,
     terrainStyle: 'fire_breakout',
@@ -1627,10 +1660,12 @@ export const LEVELS: LevelConfig[] = [
     combatMode: 'firearm',
     startInCombat: true,
     playerMagSize: 8,
-    playerStartAmmo: 14,
+    playerStartAmmo: 16,
     playerMaxAmmo: 36,
     playerMaxGrenades: 2,
     mortarInterval: 6.8,
+    advancingFireFront: { startX: -14, maxX: 1262, speed: 13.5 },
+    riverHoldDuration: 15.0,
     initialMedkits: [
       { x: 526, y: 212 },
       { x: 938, y: 604 },
@@ -1766,7 +1801,7 @@ export const LEVELS: LevelConfig[] = [
       },
       {
         id: 'l6_inf_1',
-        kind: 'infantry',
+        kind: 'bayonet',
         waypoints: [
           { x: 714, y: 474 },
           { x: 632, y: 474 },
@@ -1861,6 +1896,149 @@ export const LEVELS: LevelConfig[] = [
       },
     },
   },
+  // =========================================================================
+  // LEVEL 7 (ENDLESS MODE — UNLOCKED & PLAYABLE): 赵崇德营长的最后一战
+  // =========================================================================
+  {
+    id: 7,
+    chapterLabel: '第 7 关',
+    title: '赵崇德营长的最后一战',
+    subtitle: '无尽模式 · 壮烈断后',
+    briefing:
+      '1937年10月19日凌晨，三营营长赵崇德率断后小队死守阳明堡机场外围高地，掩护全团主力安全转移。无通关终点——每 30 秒波次升级，击杀军官可夺取补给，血战至最后一息！',
+    unlocked: true,
+    playable: true,
+    isEndless: true,
+    terrainStyle: 'endless_last_stand',
+    allowShooting: true,
+    combatMode: 'firearm',
+    startInCombat: true,
+    playerMagSize: 8,
+    playerStartAmmo: 32,
+    playerMaxAmmo: 56,
+    playerMaxGrenades: 3,
+    initialMedkits: [
+      { x: 486, y: 318 },
+      { x: 714, y: 482 },
+    ],
+    mapSize: { width: 1200, height: 800 },
+    terrain: { ...ENDLESS_LAST_STAND_TERRAIN },
+    playerSpawn: { x: 600, y: 400 },
+    extractionZone: {
+      x: -300,
+      y: -300,
+      w: 10,
+      h: 10,
+      label: '誓死不退',
+    },
+    extractionTimeLimit: 0,
+    powerOutageDuration: 0,
+    burningWrecks: [
+      { x: 184, y: 158, radius: 42, angle: 0.4 },
+      { x: 1016, y: 642, radius: 44, angle: -0.6 },
+    ],
+    coreIntelBox: {
+      id: 'endless_banner_unused',
+      x: -300,
+      y: -300,
+      w: 24,
+      h: 20,
+      label: '战旗',
+    },
+    objectives: [
+      {
+        id: 'obj_endless_survive',
+        type: 'reach',
+        title: '血战断后 · 死守阵地',
+        current: 0,
+        target: 99999,
+        completed: false,
+        locked: false,
+      },
+    ],
+    obstacles: [
+      // Central perimeter command sandbag ring (four cardinal firing positions)
+      { id: 'sb_l7_n', x: 544, y: 274, w: 112, h: 22, kind: 'sandbag', blocksVision: true, blocksBullets: true },
+      { id: 'sb_l7_s', x: 544, y: 504, w: 112, h: 22, kind: 'sandbag', blocksVision: true, blocksBullets: true },
+      { id: 'sb_l7_w', x: 438, y: 348, w: 22, h: 104, kind: 'sandbag', blocksVision: true, blocksBullets: true },
+      { id: 'sb_l7_e', x: 740, y: 348, w: 22, h: 104, kind: 'sandbag', blocksVision: true, blocksBullets: true },
+      // Outer tactical boulders & supply crates for kiting & reload cover
+      { id: 'rock_l7_nw', x: 268, y: 214, w: 54, h: 36, kind: 'rock', blocksVision: true, blocksBullets: true },
+      { id: 'rock_l7_ne', x: 878, y: 214, w: 54, h: 36, kind: 'rock', blocksVision: true, blocksBullets: true },
+      { id: 'rock_l7_sw', x: 268, y: 552, w: 54, h: 36, kind: 'rock', blocksVision: true, blocksBullets: true },
+      { id: 'rock_l7_se', x: 878, y: 552, w: 54, h: 36, kind: 'rock', blocksVision: true, blocksBullets: true },
+      { id: 'crate_l7_c1', x: 576, y: 384, w: 48, h: 32, kind: 'crate', blocksVision: true, blocksBullets: true },
+    ],
+    aircraft: [],
+    barrels: [
+      { x: 352, y: 312 },
+      { x: 848, y: 312 },
+      { x: 352, y: 488 },
+      { x: 848, y: 488 },
+    ],
+    searchlights: [],
+    enemies: [
+      {
+        id: 'l7_init_1',
+        kind: 'infantry',
+        waypoints: [
+          { x: 1120, y: 360 },
+          { x: 600, y: 400 },
+        ],
+        overrideAngle: Math.PI,
+      },
+      {
+        id: 'l7_init_2',
+        kind: 'bayonet',
+        waypoints: [
+          { x: 80, y: 440 },
+          { x: 600, y: 400 },
+        ],
+        overrideAngle: 0,
+      },
+      {
+        id: 'l7_init_3',
+        kind: 'infantry',
+        waypoints: [
+          { x: 600, y: 64 },
+          { x: 600, y: 400 },
+        ],
+        overrideAngle: Math.PI * 0.5,
+      },
+    ],
+    reinforcements: {
+      minInterval: 3.4,
+      maxInterval: 5.2,
+      warningTime: 1.4,
+      maxAliveEnemies: 14,
+      gates: [
+        { id: 'gate_l7_n', label: '北侧高地口', x: 600, y: 18, edge: 'north' },
+        { id: 'gate_l7_s', label: '南侧土坡口', x: 600, y: 782, edge: 'south' },
+        { id: 'gate_l7_w', label: '西侧机场路', x: 18, y: 400, edge: 'west' },
+        { id: 'gate_l7_e', label: '东侧公路口', x: 1182, y: 400, edge: 'east' },
+      ],
+      ratios: {
+        officer: 0.14,
+        grenadier: 0.16,
+        gunner: 0.18,
+        infantry: 0.52,
+        maxOfficers: 2,
+        maxGrenadiers: 3,
+        maxGunners: 3,
+      },
+    },
+    dialogue: {
+      telegramCode: 'YM-1937-1019 · 纪念关',
+      openingTelegram:
+        '【1937.10.19 凌晨 · 阳明堡外围高地】主力正在撤离！赵崇德营长高喊：“弟兄们，誓死守住阵地，绝不让鬼子咬住主力尾巴！”',
+      keyNodes: {
+        defenseStart: '四面都是鬼子！守住沙袋掩体，击杀军官夺取弹药补给！',
+      },
+      victoryClosing: '壮烈殉国，浩气长存！',
+      defeatClosing:
+        '赵崇德营长率断后勇士力战至最后一颗子弹，为主力安全转移赢得宝贵时间，终年 23 岁。浩气长存，永垂不朽！',
+    },
+  },
 ];
 
 export function getLevelById(id: number): LevelConfig {
@@ -1941,6 +2119,14 @@ export function instantiateRoadblockBridge(level: LevelConfig): RoadblockBridge 
   };
 }
 
+export function instantiateDefenseBridge(level: LevelConfig): DefenseBridge | null {
+  if (!level.defenseBridge) return null;
+  return {
+    ...level.defenseBridge,
+    hitFlash: 0,
+  };
+}
+
 export function instantiateWoundedAlly(level: LevelConfig): WoundedAlly | null {
   const def = level.woundedAllySpawn;
   if (!def) return null;
@@ -1957,12 +2143,21 @@ export function instantiateWoundedAlly(level: LevelConfig): WoundedAlly | null {
     invulnTimer: 0,
     hitFlash: 0,
     crouching: false,
+    kneeling: false,
+    exhaustDist: 0,
+    kneelCooldown: 0,
     boostTimer: 0,
     boostCooldown: 0,
     lagShoutCooldown: 2.0,
     stepTimer: 0,
     stuckTimer: 0,
     avoidDir: 1,
+    aiDecisionTimer: 0.1,
+    cachedFollowPos: null,
+    cachedDodgeDir: null,
+    coverFireCooldown: 0.6,
+    muzzleFlash: 0,
+    coverShoutCooldown: 0,
   };
 }
 
@@ -2068,6 +2263,8 @@ export function buildEnemyUnit(
     gunner: { hp: 4, radius: 15, speed: 40, visionRange: 235, visionFov: 0.68 },
     officer: { hp: 3, radius: 13, speed: 92, visionRange: 235, visionFov: 0.78 },
     grenadier: { hp: 3, radius: 14, speed: 64, visionRange: 205, visionFov: 0.72 },
+    bayonet: { hp: 2, radius: 13, speed: 84, visionRange: 215, visionFov: 0.74 },
+    sapper: { hp: 2, radius: 13, speed: 78, visionRange: 190, visionFov: 0.65 },
   };
 
   const st = statsByKind[kind];
@@ -2120,6 +2317,24 @@ export function buildEnemyUnit(
     lookAtTarget: null,
     slowTimer: 0,
     vigilantTimer: 0,
+    reloadRushTimer: 0,
+    sabotageCooldown: 0,
+    aiDecisionTimer: Math.random() * 0.3,
+    investigatePos: null,
+    investigateScanTimer: 0,
+    losLostTimer: 0,
+    shotsFiredSinceCover: 0,
+    coverTarget: null,
+    coverHoldTimer: 0,
+    coverSearchCooldown: 0,
+    flankSide: Math.random() < 0.5 ? 1 : -1,
+    suppressTimer: 0,
+    suppressTarget: null,
+    overheatTimer: 0,
+    guardingOfficerId: null,
+    guardTimer: 0,
+    panicDodgeTimer: 0,
+    panicDodgeDir: null,
   };
 }
 
