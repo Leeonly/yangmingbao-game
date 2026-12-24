@@ -6419,26 +6419,53 @@ export class GameRenderer {
       this.drawPlayerSprite(ctx, p, combatMode, engine.time);
     }
 
-    // Melee silent takedown / blade defense slash arc with curved white blade trail
+    // Melee silent takedown / blade defense slash arc with crisp afterimage trail
     if (p.meleeFlash > 0) {
-      const alpha = Math.max(0, p.meleeFlash / p.meleeDuration);
+      const alpha = Math.max(0, Math.min(1, p.meleeFlash / Math.max(0.01, p.meleeDuration)));
+      const dir = p.meleeSwingDir >= 0 ? 1 : -1;
       ctx.save();
       ctx.translate(Math.round(p.x), Math.round(p.y));
       ctx.rotate(p.meleeAngle);
-      
-      // Outer white glowing blade trail
-      ctx.strokeStyle = `rgba(255, 255, 255, ${(alpha * 0.48).toFixed(2)})`;
-      ctx.lineWidth = 5.5;
-      ctx.beginPath();
-      ctx.arc(10, 0, 21, -1.15, 1.15);
-      ctx.stroke();
+      ctx.scale(1, dir);
 
-      // Bright core curved blade slash arc
-      ctx.strokeStyle = `rgba(224, 242, 254, ${alpha.toFixed(2)})`;
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.arc(8, 0, 18, -0.95, 0.95);
-      ctx.stroke();
+      if (p.meleeIsAssassination) {
+        // Assassination finisher: crisp dark-crimson + razor-white curved crescent afterimage
+        ctx.lineCap = 'round';
+        // Dark crimson outer afterimage sweep
+        ctx.strokeStyle = `rgba(127, 29, 29, ${(alpha * 0.82).toFixed(2)})`;
+        ctx.lineWidth = 8.5;
+        ctx.beginPath();
+        ctx.arc(10, 0, 24, -1.28, 1.24);
+        ctx.stroke();
+
+        // Vivid crimson mid-trail
+        ctx.strokeStyle = `rgba(220, 38, 38, ${(alpha * 0.72).toFixed(2)})`;
+        ctx.lineWidth = 4.5;
+        ctx.beginPath();
+        ctx.arc(11, 0, 22, -1.16, 1.18);
+        ctx.stroke();
+
+        // Pure white razor blade flash core
+        ctx.strokeStyle = `rgba(255, 255, 255, ${alpha.toFixed(2)})`;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(10, 0, 20, -1.02, 1.08);
+        ctx.stroke();
+      } else {
+        // Standard melee counterattack: curved white blade trail
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(alpha * 0.48).toFixed(2)})`;
+        ctx.lineWidth = 5.5;
+        ctx.beginPath();
+        ctx.arc(10, 0, 21, -1.15, 1.15);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(224, 242, 254, ${alpha.toFixed(2)})`;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(8, 0, 18, -0.95, 0.95);
+        ctx.stroke();
+      }
 
       ctx.restore();
     }
@@ -6902,8 +6929,21 @@ export class GameRenderer {
       this.drawPixelKeycapE(ctx, Math.round(c.x), Math.round(c.y - 18 + bob), '#4ade80', '拾取线索·回血');
     }
 
-    // 2. Minimalist pixel "E" keycap icon above eligible backstab or "?" counter-kill enemy
-    if (engine.takedownCandidate) {
+    // 2. Prominent pulsing red dagger/assassination icon above eligible rear stealth target (120° cone, <= 65px)
+    if (engine.assassinationCandidate && engine.assassinationCandidate.alive) {
+      const e = engine.assassinationCandidate;
+      const hasSuspicionBadge = e.state === 'patrol' && e.suspicion > 0.02;
+      const yOffset = hasSuspicionBadge ? e.radius + 46 : e.radius + 30;
+      this.drawAssassinationDaggerBadge(
+        ctx,
+        Math.round(e.x),
+        Math.round(e.y - yOffset + bob * 1.15),
+        engine.time
+      );
+    }
+
+    // 2a. Minimalist pixel "E" keycap icon for non-rear "?" counter-kill or takedown when distinct from rear dagger prompt
+    if (engine.takedownCandidate && engine.takedownCandidate !== engine.assassinationCandidate) {
       const e = engine.takedownCandidate;
       const isCounter =
         engine.alertStatus === 'STEALTH' && e.state === 'patrol' && e.suspicion > 0 && e.suspicion < 1;
@@ -7164,6 +7204,127 @@ export class GameRenderer {
       ctx.fillStyle = '#f8fafc';
       ctx.fillText(subLabel, x, top - 5);
     }
+  }
+
+  private drawAssassinationDaggerBadge(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    time: number
+  ): void {
+    const pulse = 0.5 + 0.5 * Math.sin(time * 9.5);
+    const ringPhase = (time * 1.9) % 1;
+    const cy = y - 12;
+
+    ctx.save();
+    ctx.translate(x, cy);
+
+    // Expanding red pulse shock-ring
+    const ringRadius = 13 + ringPhase * 11;
+    ctx.beginPath();
+    ctx.arc(0, 0, ringRadius, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(239, 68, 68, ${(1 - ringPhase) * 0.72})`;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Soft pulsing crimson radial aura
+    const glowGrad = ctx.createRadialGradient(0, 0, 4, 0, 0, 20 + pulse * 4);
+    glowGrad.addColorStop(0, `rgba(239, 68, 68, ${0.42 + pulse * 0.22})`);
+    glowGrad.addColorStop(0.65, `rgba(185, 28, 28, ${0.18 + pulse * 0.12})`);
+    glowGrad.addColorStop(1, 'rgba(185, 28, 28, 0)');
+    ctx.fillStyle = glowGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 20 + pulse * 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Breathing scale for the crimson dagger medallion
+    const scale = 1.0 + pulse * 0.13;
+    ctx.scale(scale, scale);
+
+    // Downward target pointer arrow
+    ctx.fillStyle = '#ef4444';
+    ctx.beginPath();
+    ctx.moveTo(-4, 11);
+    ctx.lineTo(4, 11);
+    ctx.lineTo(0, 16);
+    ctx.closePath();
+    ctx.fill();
+
+    // Dark-crimson medallion body
+    const bgGrad = ctx.createRadialGradient(-2, -3, 1, 0, 0, 13);
+    bgGrad.addColorStop(0, '#b91c1c');
+    bgGrad.addColorStop(0.65, '#7f1d1d');
+    bgGrad.addColorStop(1, '#3b0a0a');
+    ctx.beginPath();
+    ctx.arc(0, 0, 12.5, 0, Math.PI * 2);
+    ctx.fillStyle = bgGrad;
+    ctx.fill();
+
+    // Crisp outer crimson border + subtle pale-red inner sheen
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = pulse > 0.55 ? '#fca5a5' : '#ef4444';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, 10.2, 0, Math.PI * 2);
+    ctx.lineWidth = 0.8;
+    ctx.strokeStyle = 'rgba(254, 202, 202, 0.35)';
+    ctx.stroke();
+
+    // Crisp tilted dagger icon (bottom-left hilt -> top-right gleaming tip)
+    ctx.rotate(-Math.PI / 4);
+
+    // Dagger blade shadow
+    ctx.fillStyle = 'rgba(15, 6, 8, 0.55)';
+    ctx.beginPath();
+    ctx.moveTo(9.2, 0.7);
+    ctx.lineTo(-1.2, -2.5);
+    ctx.lineTo(-1.2, 3.3);
+    ctx.closePath();
+    ctx.fill();
+
+    // Upper bright-white blade bevel
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(8.8, 0);
+    ctx.lineTo(-1.6, -2.8);
+    ctx.lineTo(-1.6, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    // Lower cool-steel blade bevel
+    ctx.fillStyle = '#cbd5e1';
+    ctx.beginPath();
+    ctx.moveTo(8.8, 0);
+    ctx.lineTo(-1.6, 0);
+    ctx.lineTo(-1.6, 2.7);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle crimson glint on blade tip
+    ctx.fillStyle = '#fecaca';
+    ctx.beginPath();
+    ctx.moveTo(8.8, 0);
+    ctx.lineTo(4.2, -1.2);
+    ctx.lineTo(4.2, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    // Gold crossguard
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillRect(-2.7, -4.4, 1.8, 8.8);
+    ctx.fillStyle = '#fef3c7';
+    ctx.fillRect(-2.7, -4.4, 0.8, 4.4);
+
+    // Dark leather grip + pommel
+    ctx.fillStyle = '#1e1b24';
+    ctx.fillRect(-7.2, -1.5, 4.5, 3.0);
+    ctx.fillStyle = '#d97706';
+    ctx.beginPath();
+    ctx.arc(-7.6, 0, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
   }
 
   private drawFloatingTexts(ctx: CanvasRenderingContext2D, engine: GameEngine): void {

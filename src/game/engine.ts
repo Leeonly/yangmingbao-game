@@ -121,6 +121,7 @@ export const SNEAK_FOOTSTEP_RADIUS = 0; // Crouch / slow-walk footsteps are sile
 export const ROLL_LAND_SOUND_RADIUS = 135; // Land roll takeoff / landing acoustic investigation radius ("?" only)
 export const GRENADE_HEAR_RADIUS = 650; // Screen-wide grenade & barrel explosion hearing radius
 export const TAKEDOWN_RANGE = 54;
+export const ASSASSINATION_PROMPT_RANGE = 65; // Rear 120° stealth assassination visual indicator & strike range
 export const PLANT_RANGE = 42; // Distance to aircraft hitbox edge
 export const GENERATOR_INTERACT_RANGE = 44;
 export const CORE_INTEL_INTERACT_RANGE = 44;
@@ -321,6 +322,7 @@ export class GameEngine {
   private endlessBarrelTimer = 28;
 
   public takedownCandidate: Enemy | null = null;
+  public assassinationCandidate: Enemy | null = null;
   public plantCandidate: Aircraft | null = null;
   public reconCandidate: ReconPoint | null = null;
   public wireCutCandidate: WireBreachNode | null = null;
@@ -482,6 +484,7 @@ export class GameEngine {
       meleeDuration: MELEE_SLASH_DURATION,
       meleeAngle: 0,
       meleeSwingDir: 1,
+      meleeIsAssassination: false,
       hasFirearm: startsWithFirearm,
       capturedWeapon: false,
       plantingAircraftId: null,
@@ -666,6 +669,7 @@ export class GameEngine {
     this.endlessNewRecord = false;
     this.endlessBarrelTimer = 28;
     this.takedownCandidate = null;
+    this.assassinationCandidate = null;
     this.plantCandidate = null;
     this.reconCandidate = null;
     this.wireCutCandidate = null;
@@ -1187,6 +1191,7 @@ export class GameEngine {
         this.player.hasFirearm && this.player.magAmmo > 0 && this.player.reloadTimer <= 0
           ? 'firearm'
           : 'melee',
+      assassinationReady: this.assassinationCandidate !== null,
       capturedWeapon: this.player.capturedWeapon,
       weaponToastText: this.weaponToastText,
       bridgeDestroyed: this.roadblockBridge?.destroyed ?? false,
@@ -1291,14 +1296,20 @@ export class GameEngine {
     this.shakeMagnitude = Math.min(20, Math.max(this.shakeMagnitude, amount));
   }
 
-  public spawnFloatingText(x: number, y: number, text: string, color: string): void {
+  public spawnFloatingText(
+    x: number,
+    y: number,
+    text: string,
+    color: string,
+    duration = 1.35
+  ): void {
     this.floatingTexts.push({
       x,
       y,
       text,
       color,
-      life: 1.35,
-      maxLife: 1.35,
+      life: duration,
+      maxLife: duration,
     });
   }
 
@@ -3141,14 +3152,41 @@ export class GameEngine {
       }
     }
 
+    this.updateAssassinationCandidate(solidColliders);
+
     // Left mouse click / Mobile Attack button:
-    // Shoots firearm when equipped & loaded; seamlessly triggers melee slash when unarmed, empty, or reloading!
+    // Triggers instant rear stealth assassination when behind an unalerted enemy (<= 65px);
+    // otherwise shoots loaded firearm or performs melee slash when unarmed/empty/reloading!
     if (this.input.mouseDown && !p.rolling && p.fireCooldown <= 0) {
-      if (p.hasFirearm && p.magAmmo > 0 && p.reloadTimer <= 0) {
+      if (this.assassinationCandidate && this.alertStatus === 'STEALTH') {
+        this.performMeleeDefenseSlash(solidColliders);
+      } else if (p.hasFirearm && p.magAmmo > 0 && p.reloadTimer <= 0) {
         this.firePlayerWeapon();
       } else {
         this.performMeleeDefenseSlash(solidColliders);
       }
+    }
+  }
+
+  private updateAssassinationCandidate(solidColliders: Rect[]): void {
+    const p = this.player;
+    const prev = this.assassinationCandidate;
+    let best: Enemy | null = null;
+    let bestDist = ASSASSINATION_PROMPT_RANGE;
+    for (const e of this.enemies) {
+      if (!e.alive || e.state === 'alert') continue;
+      const d = dist(p.x, p.y, e.x, e.y);
+      if (d > bestDist) continue;
+      const angleEnemyToPlayer = Math.atan2(p.y - e.y, p.x - e.x);
+      const relAngle = Math.abs(angleDiff(e.angle, angleEnemyToPlayer));
+      if (relAngle < REAR_STEALTH_ANGLE_MIN) continue;
+      if (!hasLineOfSight(p.x, p.y, e.x, e.y, solidColliders)) continue;
+      bestDist = d;
+      best = e;
+    }
+    this.assassinationCandidate = best;
+    if ((prev !== null) !== (best !== null)) {
+      this.pushHud(true);
     }
   }
 
@@ -3302,6 +3340,7 @@ export class GameEngine {
     p.meleeFlash = MELEE_SLASH_DURATION;
     p.meleeAngle = p.angle;
     p.meleeSwingDir = p.meleeSwingDir >= 0 ? -1 : 1;
+    p.meleeIsAssassination = false;
 
     const hitTargets: Enemy[] = [];
     for (const e of this.enemies) {
@@ -3312,6 +3351,16 @@ export class GameEngine {
       if (d > 34 && Math.abs(angleDiff(p.angle, aToE)) > 1.18) continue;
       if (!hasLineOfSight(p.x, p.y, e.x, e.y, solidColliders)) continue;
       hitTargets.push(e);
+    }
+    // Guarantee clean rear assassination connect whenever the red dagger prompt is active
+    if (
+      this.assassinationCandidate &&
+      this.assassinationCandidate.alive &&
+      !hitTargets.includes(this.assassinationCandidate) &&
+      dist(p.x, p.y, this.assassinationCandidate.x, this.assassinationCandidate.y) <=
+        ASSASSINATION_PROMPT_RANGE + 2
+    ) {
+      hitTargets.push(this.assassinationCandidate);
     }
 
     let hitAny = false;
@@ -3337,22 +3386,30 @@ export class GameEngine {
         target.suspicion = 0;
         target.hp = 0;
         target.hitFlash = 0.16;
+        if (this.assassinationCandidate === target) {
+          this.assassinationCandidate = null;
+        }
         this.silentKills++;
         this.totalKills++;
         if (wasCounter) {
           this.counterKills++;
         }
-        this.hitstopTimer = Math.max(this.hitstopTimer, 0.048);
-        this.addShake(4.4);
+        p.meleeIsAssassination = true;
+        p.meleeDuration = 0.24;
+        p.meleeFlash = 0.24;
+        p.meleeAngle = slashAngle;
+        this.hitstopTimer = Math.max(this.hitstopTimer, 0.05);
+        this.addShake(3.2);
         this.spawnImpactSparks(target.x, target.y, '#ffffff', 9);
-        this.spawnImpactSparks(target.x, target.y, '#fef08a', 6);
+        this.spawnImpactSparks(target.x, target.y, '#ef4444', 6);
         this.spawnBloodMist(target.x, target.y, slashAngle, 9);
         this.spawnDustPuff(target.x, target.y, 7, '#cbd5e1');
         this.spawnFloatingText(
           target.x,
           target.y - 24,
-          wasCounter ? '极限反杀！未触发警报' : '无声暗杀',
-          wasCounter ? '#fde047' : '#93c5fd'
+          wasCounter ? '暗杀! 极限反杀' : '暗杀!',
+          wasCounter ? '#fde047' : '#f87171',
+          0.72
         );
 
         if (target.isCourier) {
@@ -4273,16 +4330,20 @@ export class GameEngine {
     enemy.assassinated = true;
     enemy.suspicion = 0;
     enemy.hp = 0;
+    if (this.assassinationCandidate === enemy) {
+      this.assassinationCandidate = null;
+    }
     this.silentKills++;
     this.totalKills++;
     if (wasCounterKill) {
       this.counterKills++;
     }
 
-    p.meleeDuration = MELEE_SLASH_DURATION;
-    p.meleeFlash = MELEE_SLASH_DURATION;
+    p.meleeDuration = 0.24;
+    p.meleeFlash = 0.24;
     p.meleeAngle = Math.atan2(enemy.y - p.y, enemy.x - p.x);
     p.meleeSwingDir = p.meleeSwingDir >= 0 ? -1 : 1;
+    p.meleeIsAssassination = true;
 
     // Subtle lunge toward enemy
     const dx = enemy.x - p.x;
@@ -4293,16 +4354,19 @@ export class GameEngine {
       p.y += (dy / d) * Math.min(14, d - 12);
     }
 
-    this.hitstopTimer = 0.032; // Crisp 32ms kill hitstop
-    this.addShake(4.2);
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.05); // Crisp 50ms assassination hit-stop
+    this.addShake(3.2);
     soundEngine.playSilentKill();
+    this.spawnImpactSparks(enemy.x, enemy.y, '#ffffff', 8);
+    this.spawnImpactSparks(enemy.x, enemy.y, '#ef4444', 6);
     this.spawnBloodMist(enemy.x, enemy.y, p.meleeAngle, 8);
     this.spawnDustPuff(enemy.x, enemy.y, 8, '#cbd5e1');
     this.spawnFloatingText(
       enemy.x,
       enemy.y - 22,
-      wasCounterKill ? '极限反杀！未触发警报' : '无声暗杀',
-      wasCounterKill ? '#fde047' : '#93c5fd'
+      wasCounterKill ? '暗杀! 极限反杀' : '暗杀!',
+      wasCounterKill ? '#fde047' : '#f87171',
+      0.72
     );
 
     if (enemy.isCourier) {

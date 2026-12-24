@@ -4,7 +4,6 @@ import {
   Flame,
   Hand,
   RefreshCw,
-  Shield,
   Sword,
   Wind,
 } from 'lucide-react';
@@ -739,17 +738,29 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         {/* Primary Large Button (Bottom-Right Anchor): Fire / Attack (Hold for continuous auto-fire) */}
         <button
           type="button"
-          aria-label={isBladeMode ? '近战防身' : isReconOnly ? '侦察禁枪' : '射击'}
+          aria-label={
+            hud.assassinationReady
+              ? '暗杀'
+              : isBladeMode || isReconOnly
+                ? '挥刀攻击'
+                : '射击'
+          }
           onPointerDown={handleFireDown}
           onPointerUp={handleFireUp}
           onPointerCancel={handleFireUp}
           onLostPointerCapture={() => releaseFire()}
-          className={`pointer-events-auto absolute right-[2px] bottom-[4px] w-[74px] h-[74px] rounded-full border-2 flex flex-col items-center justify-center transition-transform duration-75 ${
-            pressed.fire ? 'scale-92' : 'scale-100'
+          className={`pointer-events-auto absolute right-[2px] bottom-[4px] w-[74px] h-[74px] rounded-full border-2 flex flex-col items-center justify-center transition-all duration-150 ${
+            pressed.fire
+              ? 'scale-92'
+              : hud.assassinationReady
+                ? 'scale-108'
+                : 'scale-100'
           } ${
-            isReconOnly
-              ? 'bg-slate-900/48 border-slate-500/50 text-slate-400 opacity-60'
-              : isBladeMode
+            hud.assassinationReady
+              ? pressed.fire
+                ? 'bg-red-500/95 border-white text-white shadow-[0_0_30px_rgba(239,68,68,0.98)]'
+                : 'bg-red-600/88 border-red-200 text-white shadow-[0_0_24px_rgba(239,68,68,0.9)]'
+              : isBladeMode || isReconOnly
                 ? pressed.fire
                   ? 'bg-sky-500/85 border-white text-white shadow-[0_0_24px_rgba(56,189,248,0.85)]'
                   : 'bg-sky-900/68 border-sky-300/80 text-sky-50 shadow-lg'
@@ -759,15 +770,28 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           }`}
           style={{ touchAction: 'none' }}
         >
-          {isBladeMode ? (
-            <Sword className="w-6 h-6 shrink-0" />
-          ) : isReconOnly ? (
-            <Shield className="w-6 h-6 shrink-0" />
-          ) : (
-            <Crosshair className="w-7 h-7 shrink-0" />
+          {hud.assassinationReady && !pressed.fire && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-[-4px] rounded-full border-2 border-red-400/85 animate-ping"
+              style={{ animationDuration: '1.1s' }}
+            />
           )}
-          <span className="text-xs font-bold tracking-wider mt-0.5">
-            {isBladeMode ? '挥刀' : isReconOnly ? '禁枪' : '射击'}
+          {hud.assassinationReady || isBladeMode || isReconOnly ? (
+            <Sword
+              className={`w-6 h-6 shrink-0 relative z-10 ${
+                hud.assassinationReady ? 'animate-pulse' : ''
+              }`}
+            />
+          ) : (
+            <Crosshair className="w-7 h-7 shrink-0 relative z-10" />
+          )}
+          <span className="text-xs font-bold tracking-wider mt-0.5 relative z-10">
+            {hud.assassinationReady
+              ? '暗杀'
+              : isBladeMode || isReconOnly
+                ? '挥刀'
+                : '射击'}
           </span>
         </button>
       </div>

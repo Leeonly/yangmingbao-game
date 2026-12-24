@@ -328,6 +328,7 @@ export default function App() {
     reloadProgress: 0,
     hasFirearm: (DEFAULT_LEVEL.combatMode ?? 'firearm') === 'firearm',
     activeWeaponMode: 'firearm',
+    assassinationReady: false,
     capturedWeapon: false,
     weaponToastText: null,
     bridgeDestroyed: false,
@@ -1951,6 +1952,26 @@ export default function App() {
                 <span>{hud.intelBannerText}</span>
                 <span className="font-mono text-[10px] text-amber-300/90 pl-1 border-l border-amber-500/40">
                   +1500
+                </span>
+              </div>
+            )}
+
+            {/* Level 1 Opening 3.5-Second Ultra-Minimal Stealth Guidance Tip */}
+            {hud.phase === 'PLAYING' && hud.levelId === 1 && hud.elapsedTime < 3.65 && (
+              <div
+                className={`pointer-events-none absolute left-1/2 -translate-x-1/2 bg-[#0b111b]/74 border border-red-400/50 backdrop-blur-[2px] shadow-lg flex items-center gap-2 whitespace-nowrap transition-opacity duration-500 ${
+                  hud.elapsedTime >= 3.0 ? 'opacity-0' : 'opacity-100'
+                } ${
+                  isTouchDevice
+                    ? 'top-12 px-3 py-1 text-[11px] text-slate-100'
+                    : 'top-3 px-3.5 py-1.5 text-xs text-slate-100'
+                }`}
+              >
+                <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0" />
+                <span className="font-medium tracking-wide">
+                  {isTouchDevice
+                    ? '移动靠近敌军背后 → 点攻击键暗杀'
+                    : '移动靠近敌军背后 → 左键暗杀摸哨'}
                 </span>
               </div>
             )}
